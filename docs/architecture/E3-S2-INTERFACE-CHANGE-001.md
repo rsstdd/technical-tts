@@ -247,6 +247,47 @@ exempt.
 | Project owner | Accept that a table with no rows is refused at compilation, including in documents that used to validate | Accepted — Ross Todd, 2026-12-17 |
 | Contract owner (T-CORE) | Accept reusing `CompileError::UnsupportedStructure`, and that only a container of code is skipped | Accepted — Ross Todd, 2026-12-17 |
 
+## Amendment 3 — The golden corpus and its approval command
+
+- Status: **Accepted, 2026-12-17**, and effective that day. §Approval of Amendment 3 records each
+  role's decision. The change was implemented before it was signed.
+
+ADR-0001 §17.5 requires a reviewed corpus, an explicit review command with a readable diff, and
+tests that never rewrite expected output. `crates/study-tts-testkit/src/golden_speech.rs`
+implements this amendment and names it in return.
+
+| Question | Decision |
+|---|---|
+| Where the corpus lives | `crates/study-tts-core/tests/golden/technical-speech.json`, outside `fixtures/`, whose files each pin a digest that every approval would move. One row in `docs/testing/TEST-DATA-MANIFEST.md` covers it |
+| What it holds | One lexicon, and cases under the nine subjects §17.5 lists. Each case is a `source` and its approved `spoken` |
+| How drift is reported | Each changed case with its subject, its source, and both spoken forms. The test also compares the whole file, so a change of layout fails too |
+| How it is reviewed | `cargo run --package study-tts-testkit --example golden-speech` prints the diff, writes nothing, and fails if there is any |
+| How it is approved | The same command with `-- --approve`. No environment variable grants it, and the code the tests call has no write in it |
+| What an approval owes | `docs/testing/TEST-STRATEGY.md` §Failure policy asks for a reviewed reason and a before/after artifact. The reason goes in the commit that changes the corpus, and that commit's diff is the artifact |
+
+The command belongs to this repository and not to `study-tts`, as `generate-schemas` does: the
+corpus exists only in a checkout, so a published subcommand would offer its users nothing.
+
+**What approval means today.** The corpus records what the normalizer says, not what it should
+finally say. The §9.3 rules do not exist yet, so 24 of the 31 cases are spoken as written,
+`HTTP 429` among them. They are here so that the rule corpus arrives as a diff a reviewer can read
+case by case. Signing this amendment does not approve those 24 as good speech.
+
+- **Interfaces, identities, published schemas, the lexicon format `1.0`, and dependencies:** none
+  move. `study-tts-testkit` gains API, and production crates use it only from tests.
+- **Rollback:** revert the change. Nothing at run time reads the corpus.
+
+**Tests:** `t3_e3_golden_technical_corpus_matches_approved_output` and
+`t3_e3_ordinary_test_run_never_rewrites_golden_output` from `DELIVERY-PLAN.md` §E3-S2, plus
+`t3_e3_a_malformed_golden_corpus_is_refused`.
+
+### Approval of Amendment 3
+
+| Role | Decision sought | Status |
+|---|---|---|
+| Project owner | Accept the corpus with its four lexicon pronunciations, its location, and what approving it means today | Accepted — Ross Todd, 2026-12-17 |
+| Engineering owner | Accept a repository-only command in place of a `study-tts` subcommand | Accepted — Ross Todd, 2026-12-17 |
+
 ## Decision for the rule corpus
 
 Made by the project owner on 2026-12-17. It directs the corpus amendment and implements nothing;

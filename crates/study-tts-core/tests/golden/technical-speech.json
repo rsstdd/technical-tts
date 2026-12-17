@@ -1,0 +1,167 @@
+{
+  "cases": {
+    "algorithms": [
+      {
+        "source": "Merge sort runs in O(n log n) time.",
+        "spoken": "Merge sort runs in O(n log n) time."
+      },
+      {
+        "source": "T(n) = 2T(n/2) + n",
+        "spoken": "T(n) = 2T(n/2) + n"
+      },
+      {
+        "source": "Multiply an m×n matrix by an n×p matrix.",
+        "spoken": "Multiply an m×n matrix by an n×p matrix."
+      },
+      {
+        "source": "x² + y² = r²",
+        "spoken": "x² + y² = r²"
+      }
+    ],
+    "ambiguous_acronyms": [
+      {
+        "source": "ACID transactions",
+        "spoken": "acid transactions"
+      },
+      {
+        "source": "Build an AMI — then launch it.",
+        "spoken": "Build an A M I, then launch it."
+      },
+      {
+        "source": "Write it in “SQL”.",
+        "spoken": "Write it in \"sequel\"."
+      }
+    ],
+    "cloud_identifiers": [
+      {
+        "source": "us-east-1",
+        "spoken": "us-east-1"
+      },
+      {
+        "source": "Azure’s westeurope region",
+        "spoken": "Azure's westeurope region"
+      },
+      {
+        "source": "arn:aws:s3:::example-bucket",
+        "spoken": "arn:aws:s3:::example-bucket"
+      }
+    ],
+    "javascript": [
+      {
+        "source": "charCodeAt(0)",
+        "spoken": "charCodeAt(0)"
+      },
+      {
+        "source": "Object.prototype.hasOwnProperty",
+        "spoken": "Object.prototype.hasOwnProperty"
+      },
+      {
+        "source": "await Promise.all(tasks)",
+        "spoken": "await Promise.all(tasks)"
+      },
+      {
+        "source": "The event loop drains microtasks first…",
+        "spoken": "The event loop drains microtasks first..."
+      }
+    ],
+    "mixed_prose_and_code": [
+      {
+        "source": "Run kubectl get pods, then read status.phase.",
+        "spoken": "Run cube control get pods, then read status.phase."
+      },
+      {
+        "source": "Call parse_source() — it returns Result<T, E>.",
+        "spoken": "Call parse_source(), it returns Result<T, E>."
+      }
+    ],
+    "networking": [
+      {
+        "source": "HTTP 429",
+        "spoken": "HTTP 429"
+      },
+      {
+        "source": "TLS 1.3 on port 443",
+        "spoken": "TLS 1.3 on port 443"
+      },
+      {
+        "source": "A DNS query for example.com returned 192.0.2.1.",
+        "spoken": "A DNS query for example.com returned 192.0.2.1."
+      },
+      {
+        "source": "https://example.com/docs?page=2",
+        "spoken": "https://example.com/docs?page=2"
+      }
+    ],
+    "rust": [
+      {
+        "source": "Result<T, E>",
+        "spoken": "Result<T, E>"
+      },
+      {
+        "source": "1..=10",
+        "spoken": "1..=10"
+      },
+      {
+        "source": "fn longest<'a>(x: &'a str) -> &'a str",
+        "spoken": "fn longest<'a>(x: &'a str) -> &'a str"
+      },
+      {
+        "source": "impl Iterator for Counter",
+        "spoken": "impl Iterator for Counter"
+      },
+      {
+        "source": "vec![1, 2, 3]",
+        "spoken": "vec![1, 2, 3]"
+      }
+    ],
+    "sql": [
+      {
+        "source": "SELECT name FROM users WHERE id = 1;",
+        "spoken": "SELECT name FROM users WHERE id = 1;"
+      },
+      {
+        "source": "BEGIN ISOLATION LEVEL READ COMMITTED; then COMMIT;",
+        "spoken": "BEGIN ISOLATION LEVEL READ COMMITTED; then COMMIT;"
+      },
+      {
+        "source": "COUNT(*)",
+        "spoken": "COUNT(*)"
+      }
+    ],
+    "versions_and_packages": [
+      {
+        "source": "1.2.3-beta.1",
+        "spoken": "1.2.3-beta.1"
+      },
+      {
+        "source": "serde_json 1.0.157",
+        "spoken": "serde_json 1.0.157"
+      },
+      {
+        "source": "@types/node ^20.0.0",
+        "spoken": "@types/node ^20.0.0"
+      }
+    ]
+  },
+  "lexicon": {
+    "rules": [
+      {
+        "source": "ACID",
+        "spoken": "acid"
+      },
+      {
+        "source": "AMI",
+        "spoken": "A M I"
+      },
+      {
+        "source": "SQL",
+        "spoken": "sequel"
+      },
+      {
+        "source": "kubectl",
+        "spoken": "cube control"
+      }
+    ],
+    "schema_version": "1.0"
+  }
+}
