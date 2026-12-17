@@ -5,8 +5,10 @@
 //! depend on this crate only from tests.
 
 mod contracts;
+mod golden_speech;
 mod json_schema;
 
+pub use golden_speech::{GOLDEN_SPEECH_PATH, GoldenSpeechReview, review_golden_speech};
 pub use json_schema::validate_against_schema;
 
 pub use contracts::{
