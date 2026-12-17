@@ -465,6 +465,52 @@ None of the four changes a golden case, a published format, or an identity input
 | Contract owner (T-AUTHORING) | Accept the second refusal | Accepted — Ross Todd, 2026-12-17 |
 | Contract owner (T-CORE) | Accept the first row in place of Amendment 4's sentence | Accepted — Ross Todd, 2026-12-17 |
 
+## Amendment 6 — What the review of the rules found
+
+- Status: **Accepted, 2026-12-17**, and effective that day. §Approval of Amendment 6 records each
+  role's decision.
+
+Reviewing the rules against real technical prose found readings that changed or lost meaning. Each
+row replaces what Amendment 4 says for that source.
+
+| Subject | Before | Decision |
+|---|---|---|
+| A hyphen before a number: `n-1`, `len-1`, `n-k-1` | "n one", which drops the subtraction | Left as written. Kebab-case is split only with three or more parts, none a single letter, so `us-east-1` is still "us east one" and `UTF-8` is left as written |
+| Arithmetic in Big O or a one-letter function: `T(n-1)`, `O(2n)` | "T, with n one"; "O, with 2n" | "T of n minus one"; "order two n" |
+| A two-part version after `v`, `^`, or `~`: `v3.10` | "version three point one zero" | "version three point ten". A bare `3.10` may be a decimal, so it keeps "three point one zero" unless the lexicon names it |
+| A range with a unit or percent: `1–10 ms`, `10–20%` | "one to ten ms"; left as written | "one to ten milliseconds"; "ten to twenty percent" |
+| Academic degrees: `Ph.D.`, `M.Sc.`, `PhD`, and plurals | "ph dot d."; "ph d" | Left as written, as `e.g.` is |
+
+A URL now follows `--urls` wherever it sits: inside code, with an uppercase scheme, or with an
+underscore in its host. Before, each was read out in full under every policy, its query and
+credentials included. A URL whose host has no readable name, such as an IPv6 address, is "a link"
+under `domain` and `describe`.
+
+Two limits remain:
+
+- A subtraction of three or more whole words, such as `total-offset-1`, has the shape of
+  `us-east-1` and is read as a name.
+- A dotted degree is recognized by shape: parts of at most three letters, each starting with a
+  capital, at least one a single letter. A name in code with that shape, such as `Foo.X`, is left
+  as written too.
+
+Two golden cases are added, which makes 33. None of the 31 before them moves.
+
+| Source | Spoken |
+|---|---|
+| T(n) = T(n-1) + 1 | T of n equals T of n minus one plus one |
+| Call fetch(https://example.com/docs?page=2) first. | Call fetch, with example dot com first. |
+
+No published format, dependency, or identity input moves.
+
+### Approval of Amendment 6
+
+| Role | Decision sought | Status |
+|---|---|---|
+| Project owner | Accept the readings and the two limits | Accepted — Ross Todd, 2026-12-17 |
+| Contract owner (T-AUTHORING) | Accept that `--urls` reaches every HTTP URL | Accepted — Ross Todd, 2026-12-17 |
+| Contract owner (T-CORE) | Accept these rules in place of Amendment 4's | Accepted — Ross Todd, 2026-12-17 |
+
 ## Decision for the rule corpus
 
 Made by the project owner on 2026-12-17. It directs the corpus amendment and implements nothing;
