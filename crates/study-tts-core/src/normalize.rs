@@ -1,53 +1,99 @@
 //! Deterministic normalization of source text into the words a voice reads.
 //!
-//! ADR-0001 §9.3 enumerates what a normalizer handles. This module implements
-//! its first two categories — Unicode, and whitespace and punctuation suitable
-//! for speech — and the precedence the rest will join: an exact lexicon rule
-//! is consulted before any generic one. Numbers, units, acronyms, identifiers,
-//! and URLs are **not** handled and pass through as written; their rule table
-//! waits on the signature `E3-S2-INTERFACE-CHANGE-001` §Limits describes.
+//! ADR-0001 §9.3 enumerates what a normalizer handles. This module settles
+//! Unicode, whitespace, and punctuation in any language, gives an exact lexicon
+//! rule its precedence over every generic one, and hands what is left to
+//! [`crate::english`] when the lesson is in English.
 //!
 //! # Why normalizing twice equals normalizing once
 //!
 //! The output is a `spoken_text`, which is a synthesis-key input under
 //! ADR-0001 §12.5, so text that moved on a second pass would be a second
-//! identity for the same words. Every word of the output is either a lexicon's
-//! spoken form, which [`crate::Lexicon::from_json`] refuses when any rule would
-//! rewrite it, or a word no rule matched *after* the generic rule ran. A new
-//! generic rule keeps the property by being idempotent itself and by running
-//! inside [`speak_word`], ahead of that second lookup.
+//! identity for the same words. Every word of the output is a lexicon's spoken
+//! form, which [`SpeechRules::new`] refuses when any rule would change it, or
+//! the output of a generic rule, which leaves nothing for a rule to match.
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::Lexicon;
+use crate::{
+    LanguageTag, Lexicon, LexiconError, UrlPolicy,
+    english::{English, PAUSES, brackets_balance},
+};
 
 /// The em dash, which a voice reads as the pause a comma already spells.
 const EM_DASH: char = '\u{2014}';
 
+/// Everything that decides how text is spoken, checked to be stable.
+#[derive(Clone, Debug)]
+pub struct SpeechRules {
+    lexicon: Lexicon,
+    urls: UrlPolicy,
+    /// Whether the generic rules apply. Each of them writes English words.
+    english: bool,
+}
+
+impl SpeechRules {
+    /// Combines a lexicon with the generic rules `language` allows.
+    ///
+    /// `urls` has no effect outside English, where no generic rule runs.
+    ///
+    /// # Errors
+    ///
+    /// [`LexiconError::GenericallyRewrittenForm`] when a generic rule would
+    /// change a spoken form the lexicon holds. Speaking it anyway would make
+    /// the result depend on how often the text was normalized, and exempting it
+    /// would do the same.
+    pub fn new(lexicon: Lexicon, language: &str, urls: UrlPolicy) -> Result<Self, LexiconError> {
+        let english = language
+            .parse::<LanguageTag>()
+            .is_ok_and(|tag| tag.primary() == "en");
+        let rules = Self {
+            lexicon,
+            urls,
+            english,
+        };
+        for (location, spoken) in rules.lexicon.spoken_forms() {
+            let unshielded = spoken
+                .split(' ')
+                .filter(|word| rules.lexicon.speak(word).is_none());
+            let changed = normalize_speech(spoken, &rules) != spoken
+                || (rules.english && !brackets_balance(unshielded));
+            if changed {
+                return Err(LexiconError::GenericallyRewrittenForm { rule: location });
+            }
+        }
+        Ok(rules)
+    }
+}
+
 /// Returns `text` as a voice should read it.
 ///
-/// Total: every input has an output, and nothing is dropped that is not
-/// whitespace or a dash standing for a pause.
-pub fn normalize_speech(text: &str, lexicon: &Lexicon) -> String {
-    let words: Vec<String> = normalize_characters(text)
+/// Total: every input has an output. Nothing is dropped that is not whitespace,
+/// a dash standing for a pause, or a URL under [`UrlPolicy::Omit`].
+pub fn normalize_speech(text: &str, rules: &SpeechRules) -> String {
+    let settled = settle_dashes(&normalize_characters(text), &rules.lexicon);
+    if rules.english {
+        let english = English {
+            lexicon: &rules.lexicon,
+            urls: rules.urls,
+        };
+        return english.speak(&settled);
+    }
+    let words: Vec<String> = settled
         .split(' ')
-        .map(|word| speak_word(word, lexicon))
+        .map(|word| rules.lexicon.speak(word).unwrap_or_else(|| word.to_owned()))
         .collect();
     words.join(" ")
 }
 
-/// Speaks one word: the exact rule if there is one, else the generic rule.
-///
-/// The lexicon is consulted twice. First on the word as written, so an exact
-/// rule wins over the generic one; then on each word the generic rule produced,
-/// so a token it uncovered is still spoken the way the project says.
-fn speak_word(word: &str, lexicon: &Lexicon) -> String {
-    if let Some(spoken) = lexicon.speak(word) {
-        return spoken;
-    }
-    let words: Vec<String> = speak_dashes(word)
+/// Replaces em dashes with pauses in every word `lexicon` does not name.
+pub(crate) fn settle_dashes(text: &str, lexicon: &Lexicon) -> String {
+    let words: Vec<String> = text
         .split(' ')
-        .map(|word| lexicon.speak(word).unwrap_or_else(|| word.to_owned()))
+        .map(|word| match lexicon.speak(word) {
+            Some(_) => word.to_owned(),
+            None => speak_dashes(word),
+        })
         .collect();
     words.join(" ")
 }
@@ -85,7 +131,7 @@ fn speak_dashes(word: &str) -> String {
     let mut spoken = String::with_capacity(word.len());
     for clause in word.split(EM_DASH).filter(|clause| !clause.is_empty()) {
         if !spoken.is_empty() {
-            if !spoken.ends_with(['.', ',', ';', ':', '!', '?']) {
+            if !spoken.ends_with(PAUSES) {
                 spoken.push(',');
             }
             spoken.push(' ');
@@ -113,6 +159,11 @@ mod tests {
         Lexicon::from_json(document.to_string().as_bytes()).ok()
     }
 
+    /// The rules of an English lesson, if its lexicon is usable.
+    fn english(rules: &[(&str, &str)]) -> Option<SpeechRules> {
+        SpeechRules::new(lexicon(rules)?, "en", UrlPolicy::Domain).ok()
+    }
+
     /// An exact rule beats the generic rule that would rewrite its token.
     ///
     /// The first assertion is what makes the second mean anything: without a
@@ -122,10 +173,10 @@ mod tests {
     #[test]
     fn t1_e3_exact_lexicon_rule_wins_over_generic_rule() {
         const TEXT: &str = "A cost\u{2014}benefit table.";
-        let exact = lexicon(&[("cost\u{2014}benefit", "cost benefit")]).expect("a usable rule");
+        let exact = english(&[("cost\u{2014}benefit", "cost benefit")]).expect("a usable rule");
 
         assert_eq!(
-            normalize_speech(TEXT, &Lexicon::default()),
+            normalize_speech(TEXT, &english(&[]).expect("no rules")),
             "A cost, benefit table.",
             "the generic rule acts on this token"
         );
@@ -144,7 +195,7 @@ mod tests {
     #[test]
     fn t1_e3_a_rule_speaking_its_token_as_written_shields_it() {
         const TOKEN: &str = "cost\u{2014}benefit";
-        let shield = lexicon(&[(TOKEN, TOKEN)]).expect("a usable rule");
+        let shield = english(&[(TOKEN, TOKEN)]).expect("a usable rule");
 
         let spoken = normalize_speech("A (cost \u{2014} benefit) table.", &shield);
 
@@ -176,23 +227,65 @@ mod tests {
             ("", ""),
         ];
 
+        // Not English, so that only the rules every language shares apply.
+        let generic = SpeechRules::new(Lexicon::default(), "fr", UrlPolicy::Domain)
+            .expect("an empty lexicon is stable");
         for (text, expected) in CASES {
-            assert_eq!(
-                normalize_speech(text, &Lexicon::default()),
-                expected,
-                "text {text:?}"
-            );
+            assert_eq!(normalize_speech(text, &generic), expected, "text {text:?}");
         }
     }
 
     /// A token the generic rule uncovers still reaches its exact rule.
     #[test]
     fn t1_e3_a_token_beside_a_dash_still_reaches_its_lexicon_rule() {
-        let exact = lexicon(&[("kubectl", "cube control")]).expect("a usable rule");
+        let exact = english(&[("kubectl", "cube control")]).expect("a usable rule");
 
         assert_eq!(
             normalize_speech("Use kubectl \u{2014} always.", &exact),
             "Use cube control, always."
+        );
+    }
+
+    /// A spoken form that a generic rule would change is refused by location.
+    ///
+    /// `E3-S2-INTERFACE-CHANGE-001` §Amendment 4, second decision. The last
+    /// two are kept: a shield protects a token inside another rule's form, and
+    /// a dash is tidied rather than refused.
+    #[test]
+    fn t1_e3_a_spoken_form_a_generic_rule_would_change_is_refused() {
+        let refusal = |rules: &[(&str, &str)], language: &str| {
+            let exact = lexicon(rules).expect("the lexicon alone is usable");
+            SpeechRules::new(exact, language, UrlPolicy::Domain).err()
+        };
+        for spoken in ["HTTP style", "port 80", "f(x)", "open f(x"] {
+            assert_eq!(
+                refusal(&[("other", "words"), ("REST", spoken)], "en-US"),
+                Some(LexiconError::GenericallyRewrittenForm {
+                    rule: crate::RuleLocation::Lexicon(1)
+                }),
+                "spoken {spoken:?}"
+            );
+            assert_eq!(refusal(&[("REST", spoken)], "fr"), None, "{spoken:?}");
+        }
+        assert_eq!(
+            refusal(&[("HTTP", "HTTP"), ("REST", "HTTP style")], "en"),
+            None
+        );
+        assert_eq!(refusal(&[("REST", "rest \u{2014} style")], "en"), None);
+    }
+
+    /// A rule whose spoken form calls its own token is refused, not expanded.
+    ///
+    /// The wrong implementation this rejects overflows the stack.
+    #[test]
+    fn t1_e3_a_rule_that_calls_itself_is_refused() {
+        let recursive = lexicon(&[("T", "f(T)")]).expect("the lexicon alone is usable");
+
+        assert_eq!(
+            SpeechRules::new(recursive, "en", UrlPolicy::Domain).err(),
+            Some(LexiconError::GenericallyRewrittenForm {
+                rule: crate::RuleLocation::Lexicon(0)
+            })
         );
     }
 
@@ -204,9 +297,9 @@ mod tests {
     #[test]
     fn t2_e3_normalization_is_idempotent() {
         const SEED: u64 = 0x5EED_E352;
-        const DOCUMENTS: usize = 20_000;
+        const DOCUMENTS: usize = 8_000;
         /// What a rule may name, with ADR-0001 §9.3's examples among them.
-        const TOKENS: [&str; 10] = [
+        const TOKENS: [&str; 40] = [
             "a",
             "C",
             "e",
@@ -217,12 +310,43 @@ mod tests {
             "charCodeAt(0)",
             "1..=10",
             "Result<T, E>",
+            "one",
+            "log",
+            "T",
+            "URLs",
+            "-1",
+            "1,000",
+            "1995",
+            "2026-12-17",
+            "1.2.3-beta.1",
+            "192.0.2.1",
+            "v",
+            "^",
+            "ms",
+            "5%",
+            "x\u{b2}",
+            "m\u{d7}n",
+            "O(n",
+            "2T(n/2)",
+            "f(a,",
+            "f(",
+            "std::fs",
+            "serde_json",
+            "us-east-1",
+            "parseHTTP",
+            "IPv4",
+            "vec![1,",
+            "<",
+            "@types/node",
+            "https://a.io/b?c",
+            "Map<K,",
         ];
         /// What can touch a token: wrappers, dashes, whitespace, and marks that
         /// compose with the character before them.
-        const MARKS: [&str; 20] = [
+        const MARKS: [&str; 24] = [
             " ", " ", " ", " ", "\t", "\u{a0}", "\u{2002}", "\u{2014}", "\u{2014}", "\u{2013}",
-            "\u{2026}", "\u{201c}", "\u{2019}", "(", ")", "'", ".", ",", "\u{301}", "\u{338}",
+            "\u{2026}", "\u{201c}", "\u{2019}", "(", ")", "'", ".", ",", "\u{301}", "\u{338}", "]",
+            ">", "-", "_",
         ];
 
         let mut state = SEED;
@@ -249,15 +373,31 @@ mod tests {
                 (compose(2, 2), compose(3, 3)),
                 (compose(1, 2), compose(3, 3)),
             ];
+            // Most composed forms are refused for what a generic rule would
+            // change, so some rules are written the way an author must.
+            if document % 2 == 0 {
+                rules[1] = (
+                    TOKENS[document / 2 % TOKENS.len()].to_owned(),
+                    "plain words".to_owned(),
+                );
+            }
             // A rule that speaks its token as written, which two independent
             // draws would almost never produce.
             if document % 4 == 0 {
                 rules[0].1 = rules[0].0.clone();
             }
-            let text = compose(8, 4);
-            let generated = lexicon(&rules.each_ref().map(|(a, b)| (a.as_str(), b.as_str())));
+            let mut text = compose(8, 4);
+            if document % 2 == 0 {
+                text.push(' ');
+                text.push_str(&rules[1].0);
+            }
+            let urls = [UrlPolicy::Domain, UrlPolicy::Describe, UrlPolicy::Omit][document % 3];
+            let generated = lexicon(&rules.each_ref().map(|(a, b)| (a.as_str(), b.as_str())))
+                .and_then(|lexicon| SpeechRules::new(lexicon, "en", urls).ok());
             lexicons += usize::from(generated.is_some());
-            let exact = generated.unwrap_or_default();
+            let generic = SpeechRules::new(Lexicon::default(), "en", urls)
+                .expect("an empty lexicon is stable");
+            let exact = generated.unwrap_or_else(|| generic.clone());
 
             let once = normalize_speech(&text, &exact);
 
@@ -266,7 +406,7 @@ mod tests {
                 once,
                 "document {document} (seed {SEED:#x}): text {text:?}, rules {rules:?}"
             );
-            let without_rules = normalize_speech(&text, &Lexicon::default());
+            let without_rules = normalize_speech(&text, &generic);
             generic_acted += usize::from(without_rules != text);
             exact_acted += usize::from(once != without_rules);
         }

@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 use crate::{
     SchemaVersion, SchemaVersionError,
-    normalize::{normalize_characters, normalize_speech},
+    normalize::{normalize_characters, settle_dashes},
     schema::check_declared_version,
 };
 
@@ -39,10 +39,10 @@ pub const MAX_LEXICON_JSON_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SPOKEN_FORM_BYTES: usize = 1024;
 
 /// Punctuation a sentence may put in front of a token.
-const OPENING: [char; 5] = ['(', '[', '{', '"', '\''];
+pub(crate) const OPENING: [char; 5] = ['(', '[', '{', '"', '\''];
 
 /// Punctuation a sentence may put after a token.
-const CLOSING: [char; 11] = [')', ']', '}', '"', '\'', '.', ',', ';', ':', '!', '?'];
+pub(crate) const CLOSING: [char; 11] = [')', ']', '}', '"', '\'', '.', ',', ';', ':', '!', '?'];
 
 /// A lexicon document as it is written on disk and before validation.
 #[derive(Deserialize)]
@@ -185,6 +185,15 @@ pub enum LexiconError {
         /// Where to find the rule that would rewrite it.
         rewritten_by: RuleLocation,
     },
+    /// A spoken form holds something a generic speech rule would change.
+    #[error(
+        "{rule} has a spoken form that the English speech rules would change, so normalizing \
+         twice would not match normalizing once; its author must write it out in words"
+    )]
+    GenericallyRewrittenForm {
+        /// Where to find the rule whose spoken form is unstable.
+        rule: RuleLocation,
+    },
 }
 
 impl Lexicon {
@@ -204,15 +213,16 @@ impl Lexicon {
     /// # Examples
     ///
     /// ```rust
-    /// use study_tts_core::{Lexicon, normalize_speech};
+    /// use study_tts_core::{Lexicon, SpeechRules, UrlPolicy, normalize_speech};
     ///
     /// let lexicon = Lexicon::from_json(
     ///     br#"{"schema_version": "1.0",
     ///          "rules": [{"source": "kubectl", "spoken": "cube control"}]}"#,
     /// )?;
+    /// let rules = SpeechRules::new(lexicon, "en", UrlPolicy::Domain)?;
     ///
     /// assert_eq!(
-    ///     normalize_speech("Run (kubectl).", &lexicon),
+    ///     normalize_speech("Run (kubectl).", &rules),
     ///     "Run (cube control)."
     /// );
     /// # Ok::<(), study_tts_core::LexiconError>(())
@@ -234,13 +244,13 @@ impl Lexicon {
         for (rule, LexiconRule { source, spoken }) in document.rules.iter().enumerate() {
             lexicon.add(RuleLocation::Lexicon(rule), source, spoken)?;
         }
-        lexicon.refuse_rewritten_forms()?;
+        lexicon.settle()?;
         Ok(lexicon)
     }
 
     /// Adds one exact rule.
     ///
-    /// The caller runs [`Self::refuse_rewritten_forms`] once every rule is in,
+    /// The caller runs [`Self::settle`] once every rule is in,
     /// because a later rule can rewrite an earlier one's spoken form.
     pub(crate) fn add(
         &mut self,
@@ -260,9 +270,34 @@ impl Lexicon {
                 second: location,
             });
         }
-        let spoken = speakable_form(location, &source, spoken)?;
+        let spoken = speakable_form(location, spoken)?;
         self.rules.insert(source, SpokenRule { spoken, location });
         Ok(())
+    }
+
+    /// Settles dashes in every spoken form, then refuses an unstable one.
+    ///
+    /// Dashes wait until every rule is known, because a token shielded by one
+    /// rule is kept inside another's spoken form.
+    pub(crate) fn settle(&mut self) -> Result<(), LexiconError> {
+        let settled: Vec<(String, String)> = self
+            .rules
+            .iter()
+            .map(|(source, rule)| (source.clone(), settle_dashes(&rule.spoken, self)))
+            .collect();
+        for (source, spoken) in settled {
+            if let Some(rule) = self.rules.get_mut(&source) {
+                rule.spoken = spoken;
+            }
+        }
+        self.refuse_rewritten_forms()
+    }
+
+    /// Every spoken form, with where its author wrote it.
+    pub(crate) fn spoken_forms(&self) -> impl Iterator<Item = (RuleLocation, &str)> {
+        self.rules
+            .values()
+            .map(|rule| (rule.location, rule.spoken.as_str()))
     }
 
     /// Refuses a spoken form holding a word that some rule would rewrite.
@@ -272,7 +307,7 @@ impl Lexicon {
     /// becomes the token `e.g.`. A rule that speaks its token as written
     /// rewrites nothing, so it is exempt, which is how an author keeps a token
     /// from a generic rule.
-    pub(crate) fn refuse_rewritten_forms(&self) -> Result<(), LexiconError> {
+    fn refuse_rewritten_forms(&self) -> Result<(), LexiconError> {
         let rewriting: BTreeMap<&str, RuleLocation> = self
             .rules
             .iter()
@@ -316,15 +351,10 @@ fn bare_token(word: &str) -> &str {
     word.trim_start_matches(OPENING).trim_end_matches(CLOSING)
 }
 
-/// Normalizes one spoken form and refuses one no voice could read.
-///
-/// A form that is its own `source` is left to no generic rule, because keeping
-/// the token from them is what such a rule is for.
-fn speakable_form(rule: RuleLocation, source: &str, spoken: &str) -> Result<String, LexiconError> {
-    let mut spoken = normalize_characters(spoken);
-    if spoken != source {
-        spoken = normalize_speech(&spoken, &Lexicon::default());
-    }
+/// Settles the characters of one spoken form and refuses one no voice could
+/// read.
+fn speakable_form(rule: RuleLocation, spoken: &str) -> Result<String, LexiconError> {
+    let spoken = normalize_characters(spoken);
     if !spoken.contains(char::is_alphanumeric) {
         return Err(LexiconError::UnspeakableForm { rule });
     }

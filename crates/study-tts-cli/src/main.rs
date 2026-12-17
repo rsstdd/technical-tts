@@ -18,7 +18,7 @@ use clap::{Parser, Subcommand};
 use study_tts_core::{
     ApprovalDisposition, CompileError, CompileRequest, DeliveryStyle, LessonDiagnostic,
     MAX_TAKES_JSON_BYTES, ManifestDigest, REQUIRED_PRODUCTION_GATES, ReleaseClaim, ReleaseError,
-    SegmentRole, SpeakerDeclaration, ValidatedTakes, VoiceUse,
+    SegmentRole, SpeakerDeclaration, UrlPolicy, ValidatedTakes, VoiceUse,
 };
 use study_tts_runtime::{
     ApprovalRequest, BuildError, BuildRequest, BuildResult, DurableStateError,
@@ -390,6 +390,12 @@ enum LessonCommand {
         /// Without one, only the generic speech rules apply.
         #[arg(long)]
         lexicon: Option<PathBuf>,
+        /// What is said for a URL in an English lesson.
+        ///
+        /// Other languages read URLs as written, because every generic speech
+        /// rule produces English words.
+        #[arg(long, value_enum, default_value = "domain")]
+        urls: Urls,
     },
 }
 
@@ -697,6 +703,29 @@ fn report_run(workspace: &Path, lesson_id: &str) -> Result<String, BuildError> {
     .join("\n"))
 }
 
+/// What is said for a URL, as an operator spells it on the command line.
+///
+/// A CLI-local mirror of [`UrlPolicy`], for the reason [`Disposition`] gives.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum Urls {
+    /// The host alone: "example dot com".
+    Domain,
+    /// The host, introduced: "a link to example dot com".
+    Describe,
+    /// Nothing; refused when a block holds only URLs.
+    Omit,
+}
+
+impl From<Urls> for UrlPolicy {
+    fn from(urls: Urls) -> Self {
+        match urls {
+            Urls::Domain => Self::Domain,
+            Urls::Describe => Self::Describe,
+            Urls::Omit => Self::Omit,
+        }
+    }
+}
+
 /// What a reviewer decided, as an operator spells it on the command line.
 ///
 /// A CLI-local mirror of [`ApprovalDisposition`] rather than a `ValueEnum`
@@ -916,6 +945,7 @@ fn run_lesson(lesson: LessonCommand) -> Result<String, BuildError> {
             speakers,
             voice,
             lexicon,
+            urls,
         } => {
             let (speakers, speaker) = resolve_speakers(&speakers, voice)?;
             let lexicon = lexicon
@@ -938,6 +968,7 @@ fn run_lesson(lesson: LessonCommand) -> Result<String, BuildError> {
                     style: DeliveryStyle::CalmExplanatory,
                     pause_after_ms: COMPILED_PAUSE_AFTER_MS,
                     lexicon,
+                    urls: urls.into(),
                 },
             )?;
             Ok(format!("compiled draft lesson: {}", out.display()))

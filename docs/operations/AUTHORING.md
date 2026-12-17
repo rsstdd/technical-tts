@@ -55,7 +55,8 @@ into place, and the directory synchronized after.
 
 ```
 study-tts lesson compile <source.md> --out <lesson.json> --lesson-id <id> \
-    --speaker <name>=<voice-profile> [--lexicon <lexicon.json>]
+    --speaker <name>=<voice-profile> [--lexicon <lexicon.json>] \
+    [--urls domain|describe|omit]
 ```
 
 ADR-0001 §9.2 bounds what this does: it is deterministic and it invents nothing. Headings, prose,
@@ -66,22 +67,43 @@ reference names a position in a document you can identify.
 
 What it does **not** do, and why each matters to you:
 
-- **Most technical speech is not normalized yet.** `spoken_text` gets consistent Unicode,
-  whitespace, and quotation marks, and an em dash becomes a comma; `display_text` stays as you
-  wrote it. Numbers, acronyms, identifiers, and URLs still pass through as written until the rest
-  of E3-S2 lands. Give a token its spoken form in a lexicon, below, or edit `spoken_text` by hand.
+- **It does not read everything aloud well.** Numbers, units, common acronyms, names in code, and
+  URLs are spoken in words, as the next section describes. Whole function signatures, SQL
+  statements, and ARNs are left as written. Write those in `spoken_text` by hand.
 - **Every segment is `draft`.** A compiler has reviewed nothing. `study-tts lesson validate` will
   therefore **refuse** a freshly compiled lesson, naming `review_status` — that refusal is
   expected, and §3 and §4 are the work it is pointing at.
 - **Headings are not spoken.** The first one becomes the lesson's `title`; the rest are recorded
   and silent.
-- **Fenced code is not spoken.** It is preserved as its own block and traceable, because whether
-  code should be read literally or explained is a decision E3-S2 owns.
+- **Fenced code is not spoken.** It is preserved as its own block and traceable. If a listener
+  needs it, explain it in prose.
 - **Roles and styles are uniform.** Every segment arrives `explanation` and `calm_explanatory`,
   because no Markdown structure implies which of the seventeen roles a passage is. Assigning the
   real ones is §3's work and is the main reason a compiled lesson still needs you.
 - **An existing `--out` is never replaced.** Compile to a new name and diff, or move your edited
   lesson aside first.
+
+`display_text` stays as you wrote it, and `spoken_text` is what a voice reads. In every language,
+the compiler settles Unicode, whitespace, and quotation marks, and turns an em dash into a comma.
+In an English lesson (`en` or `en-*`) it also says technical text in words:
+
+| You write | A voice reads |
+|---|---|
+| `HTTP 429` | H T T P status four twenty-nine |
+| `64 KiB` | sixty-four kibibytes |
+| `O(n log n)` | order n log n |
+| `Result<T, E>` | Result of T or E |
+| `status.phase` | status dot phase |
+
+`docs/architecture/E3-S2-INTERFACE-CHANGE-001.md` §Amendment 4 lists every rule and every acronym
+that is spelled out. Anything else in capitals, such as `SQL`, stays as written. Four digits from
+`1900` to `2099` are read as a year, so give a port such as `1995` a lexicon entry.
+
+`--urls` decides what an English lesson says for `https://example.com/docs`:
+
+- `domain`, the default: "example dot com".
+- `describe`: "a link to example dot com".
+- `omit`: nothing. A block that holds only URLs is refused, because it would have nothing to say.
 
 A **lexicon** gives exact tokens their spoken forms, and wins over every generic rule:
 
@@ -95,7 +117,9 @@ A **lexicon** gives exact tokens their spoken forms, and wins over every generic
 A `source` is one case-sensitive token with no spaces. It matches whole words only, with or
 without sentence punctuation around them. Compilation refuses two rules for one token, and a
 spoken form that contains a token some rule rewrites: `HTTP` cannot be spoken as `HTTP status`,
-but `H T T P status` is fine. A refusal names the rule by position, counting from `/rules/0`. If a
+but `H T T P status` is fine. In an English lesson, write a spoken form out in words: one that a rule
+above would change, such as `port 80`, is refused. To keep a token from the rules, give it a lexicon
+entry that speaks it as written. A refusal names the rule by position, counting from `/rules/0`. If a
 block fits the 64 KiB spoken limit as written but not once its tokens are expanded, compilation
 refuses it and gives you both lengths. `docs/architecture/E3-S2-INTERFACE-CHANGE-001.md` records
 the format.
@@ -215,6 +239,5 @@ through `8` by what kind of failure it was, not `1`, and
 `docs/architecture/E2-S5-INTERFACE-CHANGE-001.md` carries the table. Markdown compilation landed
 with E3-S1 and is §1b above.
 
-Still absent: speech rules for numbers, acronyms, identifiers, and URLs, protected terms, and
-length-driven segmentation, which are E3-S2 through E3-S4. A compiled lesson is a draft, and the
+Still absent: protected terms and length-driven segmentation, which are E3-S3 and E3-S4. A compiled lesson is a draft, and the
 reading of it is yours.
