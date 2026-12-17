@@ -288,6 +288,183 @@ case by case. Signing this amendment does not approve those 24 as good speech.
 | Project owner | Accept the corpus with its four lexicon pronunciations, its location, and what approving it means today | Accepted — Ross Todd, 2026-12-17 |
 | Engineering owner | Accept a repository-only command in place of a `study-tts` subcommand | Accepted — Ross Todd, 2026-12-17 |
 
+## Amendment 4 — The §9.3 rule corpus
+
+- Status: **Accepted, 2026-12-17**, and effective that day. §Approval of Amendment 4 records each
+  role's decision, made before any rule was implemented.
+
+It closes the first two bullets of §Limits and the question §Amendment 3 left about approval: once
+these rules land, the golden corpus holds the speech this amendment names.
+
+### The decisions
+
+| Question | Decision |
+|---|---|
+| Where "index" in `charCodeAt(0)` comes from | A reviewed list of functions whose argument is an index: `charCodeAt`, `charAt`, `codePointAt`. The word is not in the source text, so a person approves it here and the compiler adds nothing of its own. Every other call says "with" |
+| A spoken form that a generic rule would change | Refused when the lexicon loads or the `pronounce` block is read, naming the rule's location. `REST` spoken as `HTTP style` must be written `H T T P style`. Exempting it would let a second normalization change the text. A token shielded by its own rule is allowed inside another's spoken form, which closes the limit §Amendment 2 records. Em dashes and quotation marks are still tidied, not refused |
+| Which acronyms are spelled | A closed list: API, AWS, CLI, CPU, CSS, DNS, GPU, HTML, HTTP, HTTPS, IP, OS, SDK, SSH, SSL, TCP, TLS, TTS, UDP, UI, URL, UUID, VM, XML. A plural `s` is kept, so `URLs` is "U R Ls". A rule on capitals alone would spell `SELECT` and `NOT` |
+| How a URL is spoken | `--urls` on `lesson compile`: `domain`, the default, says "example dot com"; `describe` says "a link to example dot com"; `omit` says nothing, and is refused if the block is left with nothing to say |
+| Which languages | `en` and `en-*` only, because every rule produces English words. Other languages keep steps 1 through 5 of §What the normalizer does |
+
+### The rules
+
+An exact lexicon rule always wins. A rule spanning several words does not fire if the lexicon names
+any of them.
+
+#### Numbers, versions, and ranges
+
+| Rule | Source | Spoken |
+|---|---|---|
+| Whole number | `443` | four hundred forty-three |
+| Grouped number | `1,000` | one thousand |
+| Negative number | `-1` | minus one |
+| Leading zero | `007` | zero zero seven |
+| Decimal or two-part version | `1.3` | one point three |
+| Three-part version | `1.0.157` | one point zero point one hundred fifty-seven |
+| Version prefix | `v1.2`, `^2.0`, `~2.0` | version one point two, caret two point zero, tilde two point zero |
+| Pre-release | `1.2.3-beta.1` | one point two point three, beta one |
+| IPv4 address | `192.0.2.1` | one hundred ninety-two dot zero dot two dot one |
+| Year, 1900 to 2099 with no comma | `1995`, `2026` | nineteen ninety-five, twenty twenty-six |
+| ISO date | `2026-12-17` | December seventeenth, twenty twenty-six |
+| Inclusive range | `1..=10` | the inclusive range from one through ten |
+| Exclusive range | `0..10` | the range from zero up to but not including ten |
+| En dash between numbers | `1–10` | one to ten |
+
+A port such as `1995` would also be read as a year. It is still understandable, and a lexicon entry
+overrides it. `1-10` with a hyphen is left as written, because it may be a subtraction.
+
+#### Units, symbols, and equations
+
+| Rule | Source | Spoken |
+|---|---|---|
+| Unit after a number | `64 KiB`, `10ms`, `1 ms` | sixty-four kibibytes, ten milliseconds, one millisecond |
+| Percent | `5%` | five percent |
+| Power | `x²`, `x³` | x squared, x cubed |
+| Standing alone | `=` `==` `!=` `+` `×` `<=` `>=` | equals, equals, not equal to, plus, times, less than or equal to, greater than or equal to |
+| `×` inside a word | `m×n` | m by n |
+| Big O | `O(n log n)`, `O(1)` | order n log n, order one |
+| One-letter function | `T(n)`, `2T(n/2)` | T of n, two T of n over two |
+
+Units: ns, µs, ms, KB, MB, GB, TB, KiB, MiB, GiB, Hz, kHz, MHz, GHz. `m`, `s`, `h`, and `B` are left
+out because each has other common meanings.
+
+#### Names and code
+
+| Rule | Source | Spoken |
+|---|---|---|
+| camelCase, PascalCase | `charCode`, `AuthoredLesson` | char code, authored lesson |
+| snake_case | `serde_json`, `MAX_SIZE` | serde json, max size |
+| kebab-case holding a number | `us-east-1` | us east one |
+| Dotted name | `status.phase`, `Cargo.toml` | status dot phase, cargo dot toml |
+| Rust path | `std::fs` | std fs |
+| Call with no arguments | `parse_source()` | parse source |
+| Call with arguments | `Promise.all(tasks)` | promise dot all, with tasks |
+| Index function | `charCodeAt(0)` | char code at, with index zero |
+| `Result` | `Result<T, E>` | Result of T or E |
+| Any other generic | `HashMap<K, V>` | hash map of K and V |
+| Macro | `vec![1, 2, 3]` | vec macro, with one, two, three |
+| Scoped package | `@types/node` | at types slash node |
+| HTTP and a status code | `HTTP 429`, `HTTP 404`, `HTTP 500` | H T T P status four twenty-nine, four oh four, five hundred |
+
+Hyphenated words without a number, such as `well-known`, are left as written. `e.g.` and `i.e.` are
+not dotted names.
+
+### What the golden corpus becomes
+
+Twenty-two of the 31 cases change, to exactly these words.
+
+| Source | Spoken |
+|---|---|
+| Merge sort runs in O(n log n) time. | Merge sort runs in order n log n time. |
+| T(n) = 2T(n/2) + n | T of n equals two T of n over two plus n |
+| Multiply an m×n matrix by an n×p matrix. | Multiply an m by n matrix by an n by p matrix. |
+| x² + y² = r² | x squared plus y squared equals r squared |
+| us-east-1 | us east one |
+| charCodeAt(0) | char code at, with index zero |
+| Object.prototype.hasOwnProperty | object dot prototype dot has own property |
+| await Promise.all(tasks) | await promise dot all, with tasks |
+| Run kubectl get pods, then read status.phase. | Run cube control get pods, then read status dot phase. |
+| Call parse_source() — it returns Result<T, E>. | Call parse source, it returns Result of T or E. |
+| HTTP 429 | H T T P status four twenty-nine |
+| TLS 1.3 on port 443 | T L S one point three on port four hundred forty-three |
+| A DNS query for example.com returned 192.0.2.1. | A D N S query for example dot com returned one hundred ninety-two dot zero dot two dot one. |
+| https://example.com/docs?page=2 | example dot com |
+| Result<T, E> | Result of T or E |
+| 1..=10 | the inclusive range from one through ten |
+| vec![1, 2, 3] | vec macro, with one, two, three |
+| SELECT name FROM users WHERE id = 1; | SELECT name FROM users WHERE id equals one; |
+| COUNT(*) | COUNT, with star |
+| 1.2.3-beta.1 | one point two point three, beta one |
+| serde_json 1.0.157 | serde json one point zero point one hundred fifty-seven |
+| @types/node ^20.0.0 | at types slash node caret twenty point zero point zero |
+
+Nine stay as they are. Six already read acceptably: the three lexicon cases, "Azure's westeurope
+region", the event-loop sentence, and `impl Iterator for Counter`. Three do not:
+
+- `arn:aws:s3:::example-bucket`
+- `fn longest<'a>(x: &'a str) -> &'a str`
+- `BEGIN ISOLATION LEVEL READ COMMITTED; then COMMIT;`
+
+Whole signatures, SQL statements, and ARNs have no reading a rule can choose well. The author
+writes those in `spoken_text`. E3-S3 adds the warning that points them out.
+
+### What moves
+
+| Surface | Class | Effect |
+|---|---|---|
+| `study-tts lesson compile --urls` | Compatible patch | One optional argument with a default |
+| `study-tts-core` API | Source-breaking | `normalize_speech` and `CompileRequest` must be given the language and URL policy. `LexiconError` gains a refusal for a spoken form a rule would change, and `CompileError` one for a block that omission empties |
+| Project lexicon `1.0` | Unchanged format, narrower acceptance | Some documents accepted before are refused, as the second decision says |
+
+- **Identities:** the synthesis-key inputs do not move. A recompiled document may carry different
+  `spoken_text` and so derive a different key. Lessons on disk are not rewritten.
+- **Published schemas and dependencies:** none move.
+- **Length:** more text expands, so more blocks can meet §The expansion refusal. Splitting them is
+  E3-S4's.
+- **Rollback:** revert the change. Compiled lessons stay valid.
+- **Tests:** `t2_e3_normalization_is_idempotent` must hold with every rule active, and
+  `t3_e3_golden_technical_corpus_matches_approved_output` must hold the words above.
+- **The listening review is still owed,** and these rules are what it listens to.
+
+### Approval of Amendment 4
+
+| Role | Decision sought | Status |
+|---|---|---|
+| Project owner | Accept the five decisions and the spoken wording | Accepted — Ross Todd, 2026-12-17 |
+| Contract owner (T-AUTHORING) | Accept that a spoken form a rule would change is refused | Accepted — Ross Todd, 2026-12-17 |
+| Contract owner (T-CORE) | Accept the source-breaking API and that no identity input moves | Accepted — Ross Todd, 2026-12-17 |
+| Contract owner (T-CLI) | Accept `--urls` and its default | Accepted — Ross Todd, 2026-12-17 |
+
+## Amendment 5 — What building the rules showed
+
+- Status: **Accepted, 2026-12-17**, and effective that day. §Approval of Amendment 5 records each
+  role's decision.
+
+The rules live in `crates/study-tts-core/src/english.rs`, which names §Amendment 4 in return.
+Building them found one sentence of Amendment 4 that cannot hold, and three details it left out.
+
+| Subject | What Amendment 4 says | Decision |
+|---|---|---|
+| A bracketed rule over a word the lexicon names | "A rule spanning several words does not fire if the lexicon names any of them" | The lexicon's word is spoken as the lexicon says, and the rule reads around it. With `log` spoken as `logarithm`, `O(n log n)` is "order n logarithm n" |
+| A spoken form whose brackets do not close, such as `f(x` | Refused if a generic rule would change it | Refused too in an English lesson, because a sentence that closes the bracket would let a rule change it |
+| An expression a rule cannot read in full, or one over 256 bytes | Not stated | Left as written, every word between its brackets included, apart from words the lexicon names |
+| `IPv4` and `IPv6` | Split at their capitals, which says "i pv4" | "I P version four" and "I P version six" |
+
+The first row is forced. If the rule held back, the text would become `O(n logarithm n)`, which no
+longer holds a word the lexicon names, so a second normalization would read it. That breaks
+`t2_e3_normalization_is_idempotent`. The sentence still holds for a number and its unit, and for
+`HTTP` and its status code.
+
+None of the four changes a golden case, a published format, or an identity input.
+
+### Approval of Amendment 5
+
+| Role | Decision sought | Status |
+|---|---|---|
+| Project owner | Accept the four rows | Accepted — Ross Todd, 2026-12-17 |
+| Contract owner (T-AUTHORING) | Accept the second refusal | Accepted — Ross Todd, 2026-12-17 |
+| Contract owner (T-CORE) | Accept the first row in place of Amendment 4's sentence | Accepted — Ross Todd, 2026-12-17 |
+
 ## Decision for the rule corpus
 
 Made by the project owner on 2026-12-17. It directs the corpus amendment and implements nothing;
