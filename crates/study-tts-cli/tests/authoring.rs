@@ -536,3 +536,115 @@ fn t4_e3_a_speaker_bound_twice_is_refused_without_writing() {
         "a refused compilation writes nothing, rather than keeping one binding"
     );
 }
+
+/// Compiles a fixed document with the lexicon `rules` describes.
+///
+/// Returns the command's output and where the lesson would have been written.
+fn compile_with_lexicon(workspace: &Path, rules: &str) -> (Output, PathBuf) {
+    let source = workspace.join("lesson.md");
+    let lexicon = workspace.join("lexicon.json");
+    let out = workspace.join("lesson.json");
+    std::fs::write(&source, "# Tools\n\nRun kubectl \u{2014} twice.\n").expect("write the source");
+    std::fs::write(
+        &lexicon,
+        format!(r#"{{"schema_version": "1.0", "rules": {rules}}}"#),
+    )
+    .expect("write the lexicon");
+
+    let output = study_tts(&[
+        "lesson",
+        "compile",
+        &source.display().to_string(),
+        "--out",
+        &out.display().to_string(),
+        "--lesson-id",
+        "e3-s2-lexicon",
+        "--speaker",
+        "narrator=synthetic-test-voice-v1",
+        "--lexicon",
+        &lexicon.display().to_string(),
+    ]);
+    (output, out)
+}
+
+/// A named lexicon reaches the written `spoken_text`, and only that text.
+#[test]
+fn t4_e3_compile_speaks_the_project_lexicon() {
+    let workspace = TempDir::new().expect("create a workspace");
+
+    let (compiled, out) = compile_with_lexicon(
+        workspace.path(),
+        r#"[{"source": "kubectl", "spoken": "cube control"}]"#,
+    );
+
+    assert_eq!(
+        compiled.status.code(),
+        Some(0),
+        "compiling succeeds: {}",
+        stderr_of(&compiled)
+    );
+    let written = std::fs::read(&out).expect("the draft is on disk");
+    let lesson: serde_json::Value = serde_json::from_slice(&written).expect("the draft is JSON");
+    let segment = &lesson["segments"][0];
+    assert_eq!(segment["display_text"], "Run kubectl \u{2014} twice.");
+    assert_eq!(segment["spoken_text"], "Run cube control, twice.");
+}
+
+/// A conflicting lexicon is invalid input, refused before anything is written
+/// and without quoting what it holds.
+#[test]
+fn t4_e3_a_conflicting_lexicon_is_refused_without_writing() {
+    let workspace = TempDir::new().expect("create a workspace");
+
+    let (refused, out) = compile_with_lexicon(
+        workspace.path(),
+        r#"[{"source": "kubectl", "spoken": "cube control"},
+            {"source": "kubectl", "spoken": "cube cuttle"}]"#,
+    );
+
+    assert_eq!(refused.status.code(), Some(2), "invalid input");
+    let refusal = stderr_of(&refused);
+    assert!(
+        refusal.contains("/rules/0") && refusal.contains("/rules/1"),
+        "the refusal locates both rules: {refusal}"
+    );
+    assert!(
+        !refusal.contains("cuttle") && !refusal.contains("kubectl"),
+        "the refusal quotes neither rule: {refusal}"
+    );
+    assert!(!out.exists(), "a refused compilation writes nothing");
+}
+
+/// A malformed `pronounce` entry stops the compilation it used to pass
+/// through unnoticed.
+#[test]
+fn t4_e3_a_malformed_directive_is_refused_without_writing() {
+    let workspace = TempDir::new().expect("create a workspace");
+    let source = workspace.path().join("lesson.md");
+    let out = workspace.path().join("lesson.json");
+    std::fs::write(
+        &source,
+        "# Tools\n\nRun it.\n\n```pronounce\nunmistakable\n```\n",
+    )
+    .expect("write the source");
+
+    let refused = study_tts(&[
+        "lesson",
+        "compile",
+        &source.display().to_string(),
+        "--out",
+        &out.display().to_string(),
+        "--lesson-id",
+        "e3-s2-directive",
+        "--speaker",
+        "narrator=synthetic-test-voice-v1",
+    ]);
+
+    assert_eq!(refused.status.code(), Some(2), "invalid input");
+    let refusal = stderr_of(&refused);
+    assert!(
+        refusal.contains("entry 1 of the pronounce block") && !refusal.contains("unmistakable"),
+        "the refusal locates the entry without quoting it: {refusal}"
+    );
+    assert!(!out.exists(), "a refused compilation writes nothing");
+}

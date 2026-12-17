@@ -1349,6 +1349,15 @@ pub fn load_lesson(path: &Path) -> Result<ValidatedLesson, BuildError> {
 /// Metadata avoids reading a file already known to be oversized; the bounded
 /// read remains authoritative because the file may grow after that preflight.
 pub(crate) fn read_lesson(path: &Path) -> Result<Vec<u8>, BuildError> {
+    let (file, advertised_bytes) = open_authored_input(path)?;
+    read_lesson_from_reader(path, file, advertised_bytes)
+}
+
+/// Opens one authored input, refusing anything but a regular file.
+///
+/// Returns the size its metadata advertises, which a reader may use to refuse
+/// early and must not trust as the bound.
+pub(crate) fn open_authored_input(path: &Path) -> Result<(File, u64), BuildError> {
     let file = open_lesson(path)?;
 
     let metadata = file.metadata().map_err(|source| IoError::ReadFile {
@@ -1362,7 +1371,7 @@ pub(crate) fn read_lesson(path: &Path) -> Result<Vec<u8>, BuildError> {
         .into());
     }
 
-    read_lesson_from_reader(path, file, metadata.len())
+    Ok((file, metadata.len()))
 }
 
 #[cfg(unix)]

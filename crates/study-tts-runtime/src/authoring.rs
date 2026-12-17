@@ -10,11 +10,12 @@
 //! describes the scaffold, edit, review, validate, preview loop the scaffold
 //! opens, and names this file.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, io::Read, path::Path};
 
 use study_tts_core::{
     AuthoredLesson, CompileError, CompileRequest, DeliveryStyle, LessonError, LessonSegment,
-    ReviewStatus, SegmentRole, SpeakerDeclaration, ValidatedLesson,
+    Lexicon, MAX_LEXICON_JSON_BYTES, ReviewStatus, SegmentRole, SpeakerDeclaration,
+    ValidatedLesson,
 };
 
 use crate::{
@@ -142,6 +143,28 @@ pub fn scaffold_lesson(lesson_id: &str, destination: &Path) -> Result<(), BuildE
         }
         .into()),
     }
+}
+
+/// Reads and validates one project lexicon document.
+///
+/// # Errors
+///
+/// [`IoError::ReadFile`] when the document cannot be opened or read,
+/// [`IoError::LessonNotRegularFile`] when its name holds something else, and
+/// [`study_tts_core::CompileError::Lexicon`] carrying whatever
+/// [`Lexicon::from_json`] refuses, including a document over its ceiling.
+pub fn load_lexicon(path: &Path) -> Result<Lexicon, BuildError> {
+    let (file, _) = crate::pipeline::open_authored_input(path)?;
+    let mut bytes = Vec::new();
+    // One byte past the ceiling is enough for the parser to refuse it, so an
+    // oversized document is never read whole.
+    file.take(MAX_LEXICON_JSON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| IoError::ReadFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    Lexicon::from_json(&bytes).map_err(|error| BuildError::Compile(Box::new(error.into())))
 }
 
 /// Compiles a Markdown source document into a lesson beside it.
@@ -350,7 +373,28 @@ mod tests {
             role: SegmentRole::Explanation,
             style: DeliveryStyle::CalmExplanatory,
             pause_after_ms: 75,
+            lexicon: Lexicon::default(),
         }
+    }
+
+    /// A lexicon path holding something else is not called a lesson.
+    #[test]
+    fn t1_e3_a_lexicon_that_is_not_a_file_is_not_called_a_lesson() {
+        let directory = TempDir::new().expect("create a workspace");
+
+        let refusal = load_lexicon(directory.path()).expect_err("a directory is not a lexicon");
+
+        assert!(
+            matches!(
+                refusal,
+                BuildError::Io(IoError::LessonNotRegularFile { .. })
+            ),
+            "got {refusal:?}"
+        );
+        assert!(
+            refusal.to_string().starts_with("authored input `"),
+            "the author gave a lexicon: {refusal}"
+        );
     }
 
     /// A source document that is not UTF-8 is refused as a compile problem.

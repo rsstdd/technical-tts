@@ -761,7 +761,7 @@ obligation. No human listening review is owed — nothing in this story changes 
 
 ### Story E3-S1 — Structural Markdown parsing — Complete
 
-Issue #21, closed 2026-10-17. Gate M3/G4. Evidence: none; acceptance is the named tests below,
+Issue #21, closed 2026-10-17. Gate G3. Evidence: none; acceptance is the named tests below,
 every one of which exists, is not ignored, and asserts the outcome it names. Interface record:
 `E3-S1-INTERFACE-CHANGE-001`, `Accepted` and signed 2026-10-05, which publishes
 `study-tts lesson compile` and the `study-tts-core` Markdown surface, and answers the four
@@ -807,8 +807,11 @@ mode is cheapest to design against and most expensive to inherit.
   risk only on a synthesis-boundary test landing with the relocation — a build pointed at a draft
   lesson must raise the gate's own refusal with `worker.synthesis_count() == 0`. Until then
   `compile_source` works around the conflict at one call site by tolerating exactly
-  `LessonError::UnapprovedSegment` and returning every other refusal. Whichever of E3-S2 or E3-S3
-  first renders compiled material moves the gate, deletes that workaround, and owes the test.
+  `LessonError::UnapprovedSegment` and returning every other refusal. **Assigned to E3-S3 task 5
+  under issue #97.** This block previously said the obligation fell to "whichever of E3-S2 or
+  E3-S3 first renders compiled material"; no story in this plan renders a compiled lesson, and the
+  premise was wrong regardless, because `synthesis_count()` is a testkit fake-worker method and the
+  test is offline T4.
 - Issue #95: ADR-0001 §7.4 levels 2 through 4 are unimplemented. E3-S1 was the first story to want
   a configuration hierarchy and uses levels 1 and 5 only.
 
@@ -833,6 +836,21 @@ mode is cheapest to design against and most expensive to inherit.
 - `t1_e3_conflicting_exact_rules_are_rejected`
 - `t3_e3_ordinary_test_run_never_rewrites_golden_output`
 
+**Open**
+
+- Normalization expands text — ADR-0001 §9.3's own example turns `HTTP 429` into "H T T P status
+  four twenty-nine" — so a segment within the backend limit before normalization can exceed it
+  after, and §8.2 requires `spoken_text` to stay within that limit. **This story refuses that
+  case**, naming normalization as the cause and carrying both the authored and the normalized
+  length, so an author is not shown a byte count for text they never wrote. **E3-S4 task 4 is
+  where some of those refusals become splits**; this story must not implement splitting, and
+  E3-S4 must not relax the refusal into a truncation, which §9.2 forbids. Raised as finding F1 of
+  the plan review, https://github.com/rsstdd/technical-tts/issues/22#issuecomment-6233517625.
+- This story lands in three branches. The first, recorded by `E3-S2-INTERFACE-CHANGE-001`, carries
+  tasks 2 and 6 and the two `t1_` tests and the `t2_` test above. **Still open:** task 1 with both
+  `t3_` tests, in the second; tasks 3 through 5, in the third, whose rules need a signed amendment
+  first; and the listening review, owed before the story closes.
+
 ### Story E3-S3 — Display/spoken transformation audit
 
 **Depends on:** E3-S2.
@@ -843,6 +861,8 @@ mode is cheapest to design against and most expensive to inherit.
 2. Record every material transformation with source reference, rule identity, and result.
 3. Require explicit review of warnings and unresolved transformations.
 4. Prohibit compiler-created technical claims.
+5. Move `review_status` enforcement to the synthesis and publication boundaries, and delete
+   `compile_source`'s `UnapprovedSegment` tolerance. Issue #97.
 
 **Tests**
 
@@ -850,6 +870,23 @@ mode is cheapest to design against and most expensive to inherit.
 - `t1_e3_display_text_never_enters_worker_payload`
 - `t1_e3_untransformable_material_emits_review_warning`
 - `t3_e3_compiler_adds_no_text_without_rule_or_source_evidence`
+- `t4_e3_a_draft_lesson_is_refused_before_any_synthesis`
+
+**Open**
+
+- Task 5 discharges `ADR-0001-D013`'s **conditional** approval. The project-owner row accepts the
+  amendment only on this test landing with the relocation: a build pointed at a draft lesson must
+  raise the gate's own refusal **and** `worker.synthesis_count() == 0`. Assigned here from E3-S2's
+  step 1, because this is the story that makes compiled segments reviewable, which is the boundary
+  D013 moved, and because the workaround should not outlive the story after it.
+  **Owner confirmed by the project owner, 2026-10-17**, which is the role whose accepted risk the
+  conditional approval is.
+  D013 §Impact, `E3-S1-INTERFACE-CHANGE-001`, and E3-S1's §Open block all said the obligation
+  belonged to "the story that first renders compiled material". **No story in this plan does**, and
+  the premise was wrong in any case: `synthesis_count()` is a testkit fake-worker method
+  (`crates/study-tts-testkit/src/lib.rs:127`), already used in exactly this shape at
+  `crates/study-tts-testkit/tests/voice_rights.rs:142`, so the test is offline T4 and needs no
+  rendering.
 
 ### Story E3-S4 — Protected terms and segmentation
 
@@ -870,6 +907,18 @@ mode is cheapest to design against and most expensive to inherit.
 - `t1_e3_protected_term_is_never_split`
 - `t2_e3_child_ids_are_unique_and_stable`
 - `t1_e3_unsplittable_segment_is_rejected_not_truncated`
+
+**Open**
+
+- Task 4 shares a boundary with E3-S2, and the two must stay distinct. Normalization expands text —
+  ADR-0001 §9.3's own example turns `HTTP 429` into "H T T P status four twenty-nine" — so a
+  segment that fits the backend limit before normalization can exceed it after. **E3-S2 refuses**
+  that case, naming normalization as the cause and carrying both the authored and normalized
+  lengths; **E3-S4 is where some of those refusals become splits.** E3-S2 must not implement
+  splitting, and E3-S4 must not relax E3-S2's refusal into a truncation —
+  `t1_e3_unsplittable_segment_is_rejected_not_truncated` already states that principle for this
+  story, and §9.2 forbids silently changing what is spoken. Raised as finding F1 of the E3-S2 plan
+  review, https://github.com/rsstdd/technical-tts/issues/22#issuecomment-6233517625.
 
 ### Story E3-S5 — Compatibility and upgrade impact
 

@@ -45,7 +45,10 @@ pub const MAX_LESSON_JSON_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum number of segments one lesson, render plan, or job document may
 /// carry.
 pub const MAX_LESSON_SEGMENTS: usize = 4_096;
-const MAX_SEGMENT_TEXT_BYTES: usize = 64 * 1024;
+/// Largest `display_text` or `spoken_text` one segment may carry, in UTF-8
+/// bytes. Shared with [`crate::compile_lesson`], which must refuse an expansion
+/// past the same limit this module enforces.
+pub(crate) const MAX_SEGMENT_TEXT_BYTES: usize = 64 * 1024;
 const MAX_SOURCE_REFS_PER_SEGMENT: usize = 256;
 const MAX_SOURCE_REF_BYTES: usize = 4 * 1024;
 const MAX_AUTHORED_TEXT_BYTES: usize = 16 * 1024 * 1024;
@@ -2262,7 +2265,7 @@ mod tests {
 
     #[test]
     fn t3_e1_provisional_lesson_resource_ceilings_match_walking_skeleton_document() {
-        const CASES: [(&str, usize, usize); 10] = [
+        const CASES: [(&str, usize, usize); 12] = [
             (
                 "canonical lesson JSON",
                 MAX_LESSON_JSON_BYTES,
@@ -2304,6 +2307,16 @@ mod tests {
                 "aggregate authored text",
                 MAX_AUTHORED_TEXT_BYTES,
                 16 * 1024 * 1024,
+            ),
+            (
+                "canonical lexicon JSON",
+                crate::lexicon::MAX_LEXICON_JSON_BYTES,
+                1024 * 1024,
+            ),
+            (
+                "one lexicon spoken form",
+                crate::lexicon::MAX_SPOKEN_FORM_BYTES,
+                1024,
             ),
         ];
 

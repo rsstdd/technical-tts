@@ -34,3 +34,7 @@ serde_json = "1.0.151"
 # author.
 serde_path_to_error = "0.1.20"
 thiserror = "2.0.20"
+# ADR-0001 §9.3's first handling category is Unicode normalization and `std`
+# has none. NFC only: `E3-S2-INTERFACE-CHANGE-001` §The dependency records why
+# the compatibility forms are forbidden here.
+unicode-normalization = "0.1.25"

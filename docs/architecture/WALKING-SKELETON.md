@@ -116,6 +116,8 @@ bounded alike.
 | Captured stderr per tool execution | 1 MiB |
 | Canonical takes JSON | 8 MiB UTF-8 bytes |
 | Selections per takes document | 4,096 |
+| Project lexicon JSON | 1 MiB UTF-8 bytes |
+| One lexicon spoken form | 1 KiB UTF-8 bytes |
 | One language tag | 64 UTF-8 bytes |
 | One declared worker-bundle input | 8 MiB |
 | Worker frame JSON nesting | 32 levels |
@@ -169,6 +171,12 @@ above. The language ceiling is not a parser bound but a stacking bound: RFC
 5646's grammar already limits each subtag to eight characters and leaves the
 number of variant subtags open, so this is what stops an authored tag carrying
 arbitrary bytes into every cache key in the lesson.
+
+The two lexicon values mirror `MAX_LEXICON_JSON_BYTES` and `MAX_SPOKEN_FORM_BYTES` in
+`crates/study-tts-core/src/lexicon.rs`, which name this section in return. The first is checked
+before any parse, and `crates/study-tts-runtime/src/authoring.rs::load_lexicon` reads at most one
+byte past it. The second bounds what one short token, repeated through a source block, can make
+normalization allocate before the segment limit is checked.
 
 The tool values mirror `TOOL_OUTPUT_LIMIT_BYTES`, `VERSION_PROBE_POLICY`,
 `WORKER_ENVIRONMENT_PROBE_POLICY`, `FFPROBE_POLICY`, and

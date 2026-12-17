@@ -29,18 +29,19 @@
 //!
 //! # What this module deliberately does not do
 //!
-//! No normalization of any kind — numbers, acronyms, identifiers, URLs, case
-//! conventions. ADR-0001 §9.3 and `DELIVERY-PLAN.md` §E3-S2 own that. A
-//! pronunciation directive is *extracted and recorded* here and applied
-//! nowhere: applying one is the lexicon's job, which is E3-S2 task 6.
+//! It decides nothing about how text is spoken. [`crate::normalize_speech`]
+//! owns that, and [`compile_lesson`] calls it for each segment's `spoken_text`.
+//! A pronunciation directive is recorded as a block and never spoken;
+//! [`compile_lesson`] adds its entries to the project lexicon.
 
 use std::{cmp::Reverse, collections::BTreeMap, ops::Range};
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::{
-    AuthoredLesson, DeliveryStyle, LessonSegment, LessonSource, ReviewStatus, SegmentRole,
-    SourceContentHash, SpeakerDeclaration,
+    AuthoredLesson, DeliveryStyle, LessonSegment, LessonSource, Lexicon, LexiconError,
+    ReviewStatus, RuleLocation, SegmentRole, SourceContentHash, SpeakerDeclaration,
+    lesson::MAX_SEGMENT_TEXT_BYTES, normalize_speech,
 };
 
 /// How many source blocks one document may hold.
@@ -257,6 +258,48 @@ pub enum CompileError {
         offset: usize,
     },
 
+    /// The project lexicon the compilation was given is unusable.
+    #[error(transparent)]
+    Lexicon(#[from] LexiconError),
+
+    /// A `pronounce` entry is not a token and its spoken form.
+    ///
+    /// Refused because the alternative is silent: the author believes a
+    /// pronunciation is fixed, and nothing about the audio says otherwise.
+    #[error(
+        "{location} is not written `token = spoken form`; its author must put one entry on each \
+         line, with a space on both sides of the equals sign"
+    )]
+    MalformedDirective {
+        /// Where the entry is.
+        location: RuleLocation,
+    },
+
+    /// A block fits the spoken limit as written and not once normalized.
+    ///
+    /// Separate from [`crate::LessonError::SpokenTextTooLong`], which would
+    /// give the author a byte count for text they never wrote. Refused rather
+    /// than shortened: ADR-0001 §9.2 forbids changing what is said, and
+    /// splitting a block is `DELIVERY-PLAN.md` E3-S4 task 4's.
+    #[error(
+        "source block `{block}` at byte {offset} is {authored_bytes} UTF-8 bytes as written and \
+         {normalized_bytes} once normalized for speech, exceeding the provisional \
+         {max_bytes}-byte spoken_text limit; normalization expanded it, so the author must \
+         shorten the block or the lexicon's spoken forms"
+    )]
+    NormalizedTextTooLong {
+        /// Reference of the block.
+        block: String,
+        /// Where the block starts in the source document.
+        offset: usize,
+        /// UTF-8 bytes the author wrote.
+        authored_bytes: usize,
+        /// UTF-8 bytes after normalization.
+        normalized_bytes: usize,
+        /// Largest accepted spoken text.
+        max_bytes: usize,
+    },
+
     /// The document holds nothing a voice could read.
     #[error(
         "source document holds no prose, list item, quotation, or table, so the compiled lesson \
@@ -344,6 +387,12 @@ fn block_reference(index: usize) -> String {
 struct BlockBuilder {
     /// The block being accumulated, if any.
     open: Option<OpenBlock>,
+    /// The code block being read, which may sit inside `open`.
+    ///
+    /// Apart from it because a container accumulates every text event it
+    /// encloses: code sharing that slot was read aloud as part of its list
+    /// item, which ADR-0001 §9.2 forbids.
+    code: Option<OpenBlock>,
     /// Header cells of the current table, which name the cells beneath them.
     table_header: Vec<String>,
     /// Completed cells of the current table row.
@@ -374,15 +423,36 @@ struct OpenBlock {
     kind: SourceBlockKind,
     text: String,
     span: Range<usize>,
-    /// The end tag that closes this block.
+    /// How many blocks inside this one are still open.
     ///
-    /// A container emits its children's tags before its own: a block quote
-    /// wraps a paragraph, and a loose list item does too. Without this, the
-    /// inner paragraph's `End` closed the outer block and the quotation was
-    /// reported as prose — which is what
-    /// `t1_e3_each_supported_block_type_is_classified` caught. Closing only on
-    /// the tag that opened keeps the outer kind, which is the one §9.1 names.
-    closes_on: TagEnd,
+    /// Containers hold containers of their own kind, so an end tag alone does
+    /// not say which block it ends. Only the end that arrives with nothing
+    /// left inside closes this block, which also keeps the outer kind, the one
+    /// §9.1 names.
+    nested: usize,
+}
+
+impl OpenBlock {
+    /// Keeps what was read so far apart from what follows it.
+    fn separate(&mut self) {
+        if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+            self.text.push(' ');
+        }
+    }
+
+    /// The finished block, without an identifier.
+    ///
+    /// `parse_source` assigns every identifier once the document is complete,
+    /// because a reference is a position among all blocks rather than a
+    /// property of this one.
+    fn finish(self) -> SourceBlock {
+        SourceBlock {
+            id: String::new(),
+            kind: self.kind,
+            text: self.text.trim().to_owned(),
+            span: self.span,
+        }
+    }
 }
 
 impl BlockBuilder {
@@ -397,6 +467,10 @@ impl BlockBuilder {
             Event::Start(tag) => self.start(tag, span),
             Event::End(tag) => self.end(*tag, blocks),
             Event::Text(text) | Event::Code(text) => {
+                if let Some(code) = self.code.as_mut() {
+                    code.text.push_str(text);
+                    return Ok(());
+                }
                 // Inside a table cell the text belongs to the cell, not to the
                 // table block: the linearization pairs each cell with its
                 // column header, which needs them kept apart until the row is
@@ -482,20 +556,19 @@ impl BlockBuilder {
                         level: *level as u8,
                     },
                     span,
-                    TagEnd::Heading(*level),
                 );
                 Ok(())
             }
             Tag::Paragraph => {
-                self.open(SourceBlockKind::Paragraph, span, TagEnd::Paragraph);
+                self.open(SourceBlockKind::Paragraph, span);
                 Ok(())
             }
             Tag::Item => {
-                self.open(SourceBlockKind::ListItem, span, TagEnd::Item);
+                self.open(SourceBlockKind::ListItem, span);
                 Ok(())
             }
             Tag::BlockQuote(_) => {
-                self.open(SourceBlockKind::Quotation, span, TagEnd::BlockQuote(None));
+                self.open(SourceBlockKind::Quotation, span);
                 Ok(())
             }
             Tag::CodeBlock(kind) => {
@@ -508,7 +581,12 @@ impl BlockBuilder {
                 } else {
                     SourceBlockKind::FencedCode { info }
                 };
-                self.open(block, span, TagEnd::CodeBlock);
+                self.code = Some(OpenBlock {
+                    kind: block,
+                    text: String::new(),
+                    span,
+                    nested: 0,
+                });
                 Ok(())
             }
             Tag::Link { dest_url, .. } => {
@@ -526,7 +604,7 @@ impl BlockBuilder {
             }
             Tag::Table(_) => {
                 self.table_header.clear();
-                self.open(SourceBlockKind::Table, span, TagEnd::Table);
+                self.open(SourceBlockKind::Table, span);
                 Ok(())
             }
             Tag::TableHead | Tag::TableRow => {
@@ -566,12 +644,15 @@ impl BlockBuilder {
     /// Closes a block, emitting it in source order.
     fn end(&mut self, tag: TagEnd, blocks: &mut Vec<SourceBlock>) -> Result<(), CompileError> {
         match tag {
-            TagEnd::Heading(_)
-            | TagEnd::Paragraph
-            | TagEnd::Item
-            | TagEnd::BlockQuote(_)
-            | TagEnd::CodeBlock => {
-                self.close(tag, blocks);
+            TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item | TagEnd::BlockQuote(_) => {
+                self.close(blocks);
+                Ok(())
+            }
+            TagEnd::CodeBlock => {
+                blocks.extend(self.code.take().map(OpenBlock::finish));
+                if let Some(open) = self.open.as_mut() {
+                    open.separate();
+                }
                 Ok(())
             }
             TagEnd::TableCell => {
@@ -613,7 +694,17 @@ impl BlockBuilder {
                 Ok(())
             }
             TagEnd::Table => {
-                self.close(tag, blocks);
+                // Only a row leaves cells behind: ending the header moves its
+                // own out. A header is read beside a cell, so without a row
+                // its words would be lost. `E3-S2-INTERFACE-CHANGE-001`
+                // §Amendment 2 records this refusal.
+                if self.table_cells.is_empty() {
+                    return Err(CompileError::UnsupportedStructure {
+                        structure: "table with no rows",
+                        offset: self.open.as_ref().map_or(0, |open| open.span.start),
+                    });
+                }
+                self.close(blocks);
                 Ok(())
             }
             TagEnd::Link => {
@@ -641,36 +732,34 @@ impl BlockBuilder {
     /// The outermost block wins: a paragraph inside a quotation is the
     /// quotation's text, and a paragraph inside a list item is the item's.
     /// Its text still accumulates, because the open block is the one every
-    /// text event appends to.
-    fn open(&mut self, kind: SourceBlockKind, span: Range<usize>, closes_on: TagEnd) {
-        if self.open.is_some() {
+    /// text event appends to, with a space where the inner block begins.
+    fn open(&mut self, kind: SourceBlockKind, span: Range<usize>) {
+        if let Some(open) = self.open.as_mut() {
+            open.nested += 1;
+            open.separate();
             return;
         }
         self.open = Some(OpenBlock {
             kind,
             text: String::new(),
             span,
-            closes_on,
+            nested: 0,
         });
     }
 
-    /// Emits the open block when `tag` is the one that opened it.
+    /// Ends the innermost block, emitting the open one when that is it.
     ///
-    /// The emitted block carries no identifier; `parse_source` assigns every
-    /// one once the document is complete, because a reference is a position
-    /// among all blocks rather than a property of this one.
-    fn close(&mut self, tag: TagEnd, blocks: &mut Vec<SourceBlock>) {
-        if self.open.as_ref().is_none_or(|open| open.closes_on != tag) {
+    /// Text after an inner block may arrive with no start tag of its own, so
+    /// the outer block is kept ready for it.
+    fn close(&mut self, blocks: &mut Vec<SourceBlock>) {
+        if let Some(open) = self.open.as_mut()
+            && open.nested > 0
+        {
+            open.nested -= 1;
+            open.separate();
             return;
         }
-        if let Some(open) = self.open.take() {
-            blocks.push(SourceBlock {
-                id: String::new(),
-                kind: open.kind,
-                text: open.text.trim().to_owned(),
-                span: open.span,
-            });
-        }
+        blocks.extend(self.open.take().map(OpenBlock::finish));
     }
 
     /// Appends one linearized table row to the open table block.
@@ -689,9 +778,7 @@ impl BlockBuilder {
             .zip(&self.table_cells)
             .map(|(header, cell)| format!("{header}: {cell}"))
             .collect();
-        if !open.text.is_empty() {
-            open.text.push(' ');
-        }
+        open.separate();
         open.text.push_str(&row.join(", "));
         open.text.push('.');
     }
@@ -734,6 +821,8 @@ pub struct CompileRequest {
     pub style: DeliveryStyle,
     /// Silence written after each compiled segment.
     pub pause_after_ms: u32,
+    /// Exact spoken forms the project has decided, empty when it has none.
+    pub lexicon: Lexicon,
 }
 
 /// Compiles a source document into a lesson an author then reviews.
@@ -748,16 +837,20 @@ pub struct CompileRequest {
 /// preserved "separately from conceptual prose", and whether code is read
 /// literally or explained is ADR-0001 §9.3's question, which E3-S2 owns.
 ///
-/// `spoken_text` equals `display_text` at this stage. Nothing is normalized
-/// here — §9.3 and E3-S2 own that — and emitting them equal rather than
-/// omitting one keeps the document valid against §8.2 while leaving the
-/// difference for the story that creates it.
+/// `display_text` is the block as written and `spoken_text` is that text
+/// through [`crate::normalize_speech`], with the request's lexicon and every
+/// `pronounce` entry in the document.
 ///
 /// # Errors
 ///
 /// Whatever [`parse_source`] reports, plus [`CompileError::NoTitleHeading`]
-/// when the document opens with no heading to take a title from, and
-/// [`CompileError::NoProseToSpeak`] when it holds nothing a voice could read.
+/// when the document opens with no heading to take a title from,
+/// [`CompileError::MalformedDirective`] for a `pronounce` entry that is not
+/// `token = spoken form`, [`CompileError::Lexicon`] when an entry is unusable
+/// or contradicts another rule,
+/// [`CompileError::NormalizedTextTooLong`] when normalization expands a block
+/// past the spoken limit, and [`CompileError::NoProseToSpeak`] when it holds
+/// nothing a voice could read.
 ///
 /// # Panics
 ///
@@ -784,28 +877,35 @@ pub fn compile_lesson(
         .map(|block| block.text.clone())
         .ok_or(CompileError::NoTitleHeading)?;
 
-    let segments: Vec<LessonSegment> = blocks
+    // Every directive is read before any text is spoken, so where a block sits
+    // in the document cannot change how the document sounds.
+    let lexicon = with_directives(request.lexicon, &blocks)?;
+
+    let segments = blocks
         .iter()
-        .filter(|block| block.kind.is_spoken())
+        .filter(|block| block.kind.is_spoken() && !holds_only_code(block, &blocks))
         .enumerate()
-        .map(|(index, block)| LessonSegment {
-            id: format!("seg-{:04}", index + 1),
-            // Cloned per segment because every segment names the same
-            // speaker; the request's other fields move into the lesson below.
-            speaker: request.speaker.clone(),
-            role: request.role,
-            source_refs: vec![block.id.clone()],
-            display_text: block.text.clone(),
-            spoken_text: block.text.clone(),
-            style: request.style,
-            pause_after_ms: request.pause_after_ms,
-            // Never `approved`. A compiler cannot have performed the review
-            // ADR-0001 §8.2 requires before a production build, and §9.2's own
-            // phrase is "reviewable draft segments".
-            review_status: ReviewStatus::Draft,
-            editorial: false,
+        .map(|(index, block)| {
+            Ok(LessonSegment {
+                id: format!("seg-{:04}", index + 1),
+                // Cloned per segment because every segment names the same
+                // speaker; the request's other fields move into the lesson
+                // below.
+                speaker: request.speaker.clone(),
+                role: request.role,
+                source_refs: vec![block.id.clone()],
+                display_text: block.text.clone(),
+                spoken_text: spoken_text(block, &lexicon)?,
+                style: request.style,
+                pause_after_ms: request.pause_after_ms,
+                // Never `approved`. A compiler cannot have performed the
+                // review ADR-0001 §8.2 requires before a production build, and
+                // §9.2's own phrase is "reviewable draft segments".
+                review_status: ReviewStatus::Draft,
+                editorial: false,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<LessonSegment>, CompileError>>()?;
 
     if segments.is_empty() {
         return Err(CompileError::NoProseToSpeak);
@@ -830,6 +930,77 @@ pub fn compile_lesson(
         references: Vec::new(),
     });
     Ok(lesson)
+}
+
+/// Whether a container has no prose of its own because its content is code.
+///
+/// The code is recorded as its own block, so nothing is lost by emitting no
+/// segment. Any other empty block is kept for the lesson gate to refuse.
+/// `E3-S2-INTERFACE-CHANGE-001` §Amendment 2 records which blocks are skipped
+/// and names this function in return.
+fn holds_only_code(container: &SourceBlock, blocks: &[SourceBlock]) -> bool {
+    container.text.is_empty()
+        && blocks.iter().any(|block| {
+            matches!(
+                block.kind,
+                SourceBlockKind::FencedCode { .. } | SourceBlockKind::PronunciationDirective
+            ) && container.span.contains(&block.span.start)
+        })
+}
+
+/// The project lexicon with the document's own `pronounce` entries added.
+///
+/// One entry per line, split at the first ` = `. The spaces are what make a
+/// token such as `a==b` unambiguous, since a token holds none. A document may
+/// not override the project: ADR-0001 §9.3 refuses conflicting exact rules.
+///
+/// `E3-S2-INTERFACE-CHANGE-001` §Amendment 1 records this and names this
+/// function in return.
+fn with_directives(mut lexicon: Lexicon, blocks: &[SourceBlock]) -> Result<Lexicon, CompileError> {
+    for block in blocks
+        .iter()
+        .filter(|block| block.kind == SourceBlockKind::PronunciationDirective)
+    {
+        let entries = block
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        for (index, entry) in entries.enumerate() {
+            let location = RuleLocation::Directive {
+                offset: block.span.start,
+                entry: index + 1,
+            };
+            let (source, spoken) = entry
+                .split_once(" = ")
+                .ok_or(CompileError::MalformedDirective { location })?;
+            lexicon.add(location, source, spoken)?;
+        }
+    }
+    lexicon.refuse_rewritten_forms()?;
+    Ok(lexicon)
+}
+
+/// The block as a voice should read it, refusing an expansion past the limit.
+///
+/// A block already over the limit as written passes through untouched: the
+/// lesson gate refuses it by the author's own byte count, which is the true
+/// cause, and expanding it first would spend memory on a certain refusal.
+fn spoken_text(block: &SourceBlock, lexicon: &Lexicon) -> Result<String, CompileError> {
+    if block.text.len() > MAX_SEGMENT_TEXT_BYTES {
+        return Ok(block.text.clone());
+    }
+    let spoken = normalize_speech(&block.text, lexicon);
+    if spoken.len() > MAX_SEGMENT_TEXT_BYTES {
+        return Err(CompileError::NormalizedTextTooLong {
+            block: block.id.clone(),
+            offset: block.span.start,
+            authored_bytes: block.text.len(),
+            normalized_bytes: spoken.len(),
+            max_bytes: MAX_SEGMENT_TEXT_BYTES,
+        });
+    }
+    Ok(spoken)
 }
 
 impl SourceBlockKind {
@@ -859,10 +1030,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        CompileError, CompileRequest, MAX_SOURCE_BLOCKS, PRONUNCIATION_FENCE, SourceBlockKind,
-        compile_lesson, parse_source,
+        CompileError, CompileRequest, MAX_SEGMENT_TEXT_BYTES, MAX_SOURCE_BLOCKS,
+        PRONUNCIATION_FENCE, SourceBlockKind, compile_lesson, parse_source,
     };
-    use crate::{DeliveryStyle, ReviewStatus, SegmentRole, SpeakerDeclaration};
+    use crate::{
+        DeliveryStyle, Lexicon, LexiconError, ReviewStatus, RuleLocation, SegmentRole,
+        SpeakerDeclaration,
+    };
 
     /// Every kind ADR-0001 §9.1 enumerates is told apart from the others.
     ///
@@ -1162,6 +1336,31 @@ mod tests {
         }
     }
 
+    /// A table with no rows is refused, not skipped.
+    ///
+    /// The linearization reads a header only beside a cell, so this table has
+    /// words and nothing to speak. The wrong implementation this rejects drops
+    /// the empty block and compiles the rest. The second row nests the table,
+    /// where its container's own words would hide the loss.
+    #[test]
+    fn t1_e3_a_table_with_no_rows_is_refused() {
+        const CASES: [(&str, usize); 2] = [
+            ("Prose.\n\n| Alpha | Beta |\n|---|---|\n", 8),
+            ("- Prose.\n\n  | Alpha | Beta |\n  |---|---|\n", 0),
+        ];
+
+        for (document, offset) in CASES {
+            assert_eq!(
+                parse_source(document).expect_err("the header would be lost"),
+                CompileError::UnsupportedStructure {
+                    structure: "table with no rows",
+                    offset,
+                },
+                "document {document:?}"
+            );
+        }
+    }
+
     /// The linearization pairs every cell with its own column header.
     ///
     /// Read against `E3-S1-INTERFACE-CHANGE-001` §The table-linearization
@@ -1207,7 +1406,304 @@ mod tests {
             role: SegmentRole::Explanation,
             style: DeliveryStyle::CalmExplanatory,
             pause_after_ms: 75,
+            lexicon: Lexicon::default(),
         }
+    }
+
+    /// A request whose lexicon speaks `HTTP` as its letters.
+    fn request_with_lexicon() -> CompileRequest {
+        CompileRequest {
+            lexicon: Lexicon::from_json(
+                br#"{"schema_version": "1.0",
+                     "rules": [{"source": "HTTP", "spoken": "H T T P"}]}"#,
+            )
+            .expect("the rule is usable"),
+            ..request()
+        }
+    }
+
+    /// A directive speaks throughout its document, wherever its block sits.
+    ///
+    /// The first case puts the block after the prose, which an implementation
+    /// applying directives as it meets them would miss. The second nests it,
+    /// which read the directive itself aloud until code stopped being folded
+    /// into its container. The third holds a token spelled with `=`.
+    #[test]
+    fn t1_e3_a_pronounce_directive_speaks_throughout_its_document() {
+        const CASES: [(&str, &str, &str); 3] = [
+            (
+                "Run kubectl.\n\n```pronounce\nkubectl = cube control\n```\n",
+                "Run kubectl.",
+                "Run cube control.",
+            ),
+            (
+                "- Run kubectl.\n\n  ```pronounce\n  kubectl = cube control\n  ```\n",
+                "Run kubectl.",
+                "Run cube control.",
+            ),
+            (
+                "```pronounce\n\na==b = a equals b\n\nHTTP = H T T P\n```\n\nHTTP a==b\n",
+                "HTTP a==b",
+                "H T T P a equals b",
+            ),
+        ];
+
+        for (body, display, spoken) in CASES {
+            let lesson = compile_lesson(&format!("# Title\n\n{body}"), request())
+                .unwrap_or_else(|error| panic!("{body:?} compiles: {error}"));
+
+            let texts: Vec<_> = lesson
+                .segments
+                .iter()
+                .map(|segment| (segment.display_text.as_str(), segment.spoken_text.as_str()))
+                .collect();
+            assert_eq!(texts, [(display, spoken)], "body {body:?}");
+        }
+    }
+
+    /// A directive joins the project lexicon on the lexicon's own terms.
+    ///
+    /// ADR-0001 §9.3 refuses conflicting exact rules, so a document may not
+    /// quietly override the project. Each refusal names both authors' places.
+    #[test]
+    fn t1_e3_a_directive_that_contradicts_another_rule_is_refused() {
+        let first = RuleLocation::Directive {
+            offset: 9,
+            entry: 1,
+        };
+        let second = RuleLocation::Directive {
+            offset: 9,
+            entry: 2,
+        };
+        let project = RuleLocation::Lexicon(0);
+        let cases = [
+            (
+                "HTTP = hypertext",
+                LexiconError::ConflictingRules {
+                    first: project,
+                    second: first,
+                },
+            ),
+            (
+                "kubectl = cube control\nkubectl = cube cuttle",
+                LexiconError::ConflictingRules { first, second },
+            ),
+            (
+                "REST = HTTP verbs",
+                LexiconError::RewrittenSpokenForm {
+                    rule: first,
+                    rewritten_by: project,
+                },
+            ),
+        ];
+
+        for (entries, expected) in cases {
+            let document = format!("# Title\n\n```pronounce\n{entries}\n```\n\nProse.\n");
+            let refusal = compile_lesson(&document, request_with_lexicon())
+                .expect_err("the rules contradict each other");
+            assert_eq!(refusal, CompileError::Lexicon(expected), "{entries:?}");
+        }
+    }
+
+    /// An entry that says nothing usable is refused, located, and not quoted.
+    #[test]
+    fn t1_e3_a_malformed_directive_is_refused_not_ignored() {
+        for entry in ["%% nonsense", "nonsense=tight", "nonsense =", "= nonsense"] {
+            let document =
+                format!("# Title\n\n```pronounce\n\nok = okay\n{entry}\n```\n\nProse.\n");
+
+            let refusal = compile_lesson(&document, request())
+                .expect_err("an entry that does nothing must say so");
+
+            assert_eq!(
+                refusal,
+                CompileError::MalformedDirective {
+                    location: RuleLocation::Directive {
+                        offset: 9,
+                        entry: 2
+                    }
+                },
+                "entry {entry:?}"
+            );
+            assert!(
+                !refusal.to_string().contains("nonsense"),
+                "a refusal must not quote the document: {refusal}"
+            );
+        }
+    }
+
+    /// Code inside a list item or quotation is its own block, as code anywhere
+    /// is.
+    ///
+    /// `t1_e3_fenced_code_is_never_merged_into_prose` uses only top-level code,
+    /// so it passed while a nested block was read aloud as part of its item.
+    #[test]
+    fn t1_e3_nested_code_is_never_merged_into_its_container() {
+        for document in [
+            "- Run it.\n\n  ```sh\n  unmistakable\n  ```\n",
+            "> Run it.\n>\n> ```sh\n> unmistakable\n> ```\n",
+        ] {
+            let blocks = parse_source(document).expect("nested code is supported");
+
+            let texts: Vec<_> = blocks.iter().map(|block| block.text.as_str()).collect();
+            assert_eq!(texts, ["Run it.", "unmistakable"], "document {document:?}");
+            assert!(
+                matches!(blocks[1].kind, SourceBlockKind::FencedCode { .. }),
+                "the code keeps its kind: {blocks:?}"
+            );
+        }
+    }
+
+    /// Blocks folded into one container stay separate words.
+    ///
+    /// The first row is the reported defect, `One.Two.`; the rest are the other
+    /// ways one block can meet another inside a container, including text that
+    /// follows a block without a paragraph of its own. The table row pins that
+    /// the separator is one space, not two.
+    #[test]
+    fn t1_e3_blocks_inside_one_container_are_separated_by_one_space() {
+        const CASES: [(&str, &str); 7] = [
+            ("- One.\n\n  Two.\n", "One. Two."),
+            ("> One.\n>\n> Two.\n", "One. Two."),
+            ("- One\n  - Two\n", "One Two"),
+            ("- # One\n  Two\n", "One Two"),
+            ("- One\n  > Two\n", "One Two"),
+            ("- One\n  ```sh\n  code\n  ```\n  Two\n", "One Two"),
+            ("> One\n>\n> | A |\n> |---|\n> | b |\n", "One A: b."),
+        ];
+
+        for (document, expected) in CASES {
+            let blocks = parse_source(document).expect("the nesting is supported");
+            assert_eq!(blocks[0].text, expected, "document {document:?}");
+        }
+    }
+
+    /// Nothing inside a nested container is lost or split from its outer block.
+    ///
+    /// An inner item and its outer one close on the same tag, so matching the
+    /// tag alone ended the outer item at the first inner one. Text after that
+    /// with no start tag of its own then belonged to no block and vanished,
+    /// which is the first row. The last row shows a following sibling is still
+    /// its own block.
+    #[test]
+    fn t1_e3_a_nested_container_does_not_end_the_one_holding_it() {
+        const CASES: [(&str, &[&str]); 4] = [
+            (
+                "- One\n  - Two\n  ```sh\n  x\n  ```\n  Tail\n",
+                &["One Two Tail"],
+            ),
+            (
+                "- One\n  - Two\n    - Three\n  - Four\n",
+                &["One Two Three Four"],
+            ),
+            ("> One\n>\n> > Two\n>\n> Three\n", &["One Two Three"]),
+            ("- One\n  - Two\n- Three\n", &["One Two", "Three"]),
+        ];
+
+        for (document, expected) in CASES {
+            let blocks = parse_source(document).expect("the nesting is supported");
+            let prose: Vec<_> = blocks
+                .iter()
+                .filter(|block| block.kind.is_spoken())
+                .map(|block| block.text.as_str())
+                .collect();
+            assert_eq!(prose, expected, "document {document:?}");
+        }
+    }
+
+    /// A list item holding only code is silent rather than an empty segment.
+    #[test]
+    fn t1_e3_a_container_of_only_code_emits_no_segment() {
+        let lesson = compile_lesson(
+            "# Title\n\nProse.\n\n- ```sh\n  unmistakable\n  ```\n",
+            request(),
+        )
+        .expect("the document compiles");
+
+        let spoken: Vec<_> = lesson
+            .segments
+            .iter()
+            .map(|segment| segment.spoken_text.as_str())
+            .collect();
+        assert_eq!(spoken, ["Prose."]);
+    }
+
+    /// An empty block that holds no code still reaches the lesson.
+    ///
+    /// The lesson gate refuses its empty text, which is how an author learns
+    /// the block says nothing. The wrong implementation this rejects skips
+    /// every empty block, so the lesson validates with the block missing.
+    #[test]
+    fn t1_e3_an_empty_block_without_code_is_not_skipped() {
+        for body in ["- \n- two\n", "[](https://example.com)\n"] {
+            let lesson = compile_lesson(&format!("# Title\n\n{body}"), request())
+                .expect("the lesson gate owns this refusal");
+            assert_eq!(lesson.segments[0].spoken_text, "", "body {body:?}");
+        }
+    }
+
+    /// What is spoken is normalized, and what a reviewer reads is not.
+    ///
+    /// ADR-0001 §8.2 keeps the two texts apart so a reviewer can compare them;
+    /// the wrong implementation this rejects normalizes the block once and
+    /// writes the result to both.
+    #[test]
+    fn t1_e3_compilation_normalizes_spoken_text_and_preserves_display_text() {
+        let lesson = compile_lesson(
+            "# Title\n\nHTTP \u{2014} the protocol.\n",
+            request_with_lexicon(),
+        )
+        .expect("prose compiles");
+
+        assert_eq!(
+            lesson.segments[0].display_text,
+            "HTTP \u{2014} the protocol."
+        );
+        assert_eq!(lesson.segments[0].spoken_text, "H T T P, the protocol.");
+    }
+
+    /// Text that outgrows the limit by being normalized is refused as that.
+    ///
+    /// `DELIVERY-PLAN.md` §E3-S2 §Open. The wrong implementations this rejects
+    /// report only the normalized length, or cut the text to fit.
+    #[test]
+    fn t1_e3_normalization_that_exceeds_the_spoken_limit_names_the_expansion() {
+        let word = "HTTP ";
+        let authored = word.repeat(MAX_SEGMENT_TEXT_BYTES / word.len());
+        let authored = authored.trim_end();
+        let document = format!("# Title\n\n{authored}\n");
+        assert!(
+            compile_lesson(&document, request()).is_ok(),
+            "the block fits as written"
+        );
+
+        let refusal = compile_lesson(&document, request_with_lexicon())
+            .expect_err("the block does not fit once normalized");
+
+        assert_eq!(
+            refusal,
+            CompileError::NormalizedTextTooLong {
+                block: "block-002".to_owned(),
+                offset: 9,
+                authored_bytes: authored.len(),
+                normalized_bytes: authored.replace("HTTP", "H T T P").len(),
+                max_bytes: MAX_SEGMENT_TEXT_BYTES,
+            }
+        );
+    }
+
+    /// A block already too long as written is left for the lesson gate.
+    ///
+    /// Its length is the author's own, so blaming normalization would be
+    /// wrong, and expanding it first would spend memory on a certain refusal.
+    #[test]
+    fn t1_e3_a_block_too_long_as_written_is_not_blamed_on_normalization() {
+        let authored = "HTTP ".repeat(MAX_SEGMENT_TEXT_BYTES);
+
+        let lesson = compile_lesson(&format!("# Title\n\n{authored}\n"), request_with_lexicon())
+            .expect("the lesson gate owns this refusal");
+
+        assert_eq!(lesson.segments[0].spoken_text, authored.trim_end());
     }
 
     /// No compiled segment claims a review a human did not perform.

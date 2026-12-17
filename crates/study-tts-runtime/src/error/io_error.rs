@@ -16,10 +16,11 @@ pub enum IoError {
         source: io::Error,
     },
 
-    /// A lesson path resolved to something other than a regular file.
-    #[error("lesson input `{path}` is not a regular file")]
+    /// An authored input — a lesson, its Markdown source, or the lexicon it is
+    /// compiled with — resolved to something other than a regular file.
+    #[error("authored input `{path}` is not a regular file")]
     LessonNotRegularFile {
-        /// The refused lesson path.
+        /// The refused path.
         path: PathBuf,
     },
 
