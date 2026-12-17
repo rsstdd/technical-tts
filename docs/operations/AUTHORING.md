@@ -97,13 +97,18 @@ In an English lesson (`en` or `en-*`) it also says technical text in words:
 
 `docs/architecture/E3-S2-INTERFACE-CHANGE-001.md` §Amendment 4 lists every rule and every acronym
 that is spelled out. Anything else in capitals, such as `SQL`, stays as written. Four digits from
-`1900` to `2099` are read as a year, so give a port such as `1995` a lexicon entry.
+`1900` to `2099` are read as a year, so give a port such as `1995` a lexicon entry. Give one to a
+version such as `3.10` too, because without a `v` it is read as a decimal, "three point one zero".
+A subtraction such as `n-1` is left as written unless it is inside a formula, where `T(n-1)` is
+"T of n minus one".
 
 `--urls` decides what an English lesson says for `https://example.com/docs`:
 
 - `domain`, the default: "example dot com".
 - `describe`: "a link to example dot com".
 - `omit`: nothing. A block that holds only URLs is refused, because it would have nothing to say.
+
+The choice covers every `http` and `https` URL, including one inside code.
 
 A **lexicon** gives exact tokens their spoken forms, and wins over every generic rule:
 

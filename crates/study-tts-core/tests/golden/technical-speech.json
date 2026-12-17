@@ -10,6 +10,10 @@
         "spoken": "T of n equals two T of n over two plus n"
       },
       {
+        "source": "T(n) = T(n-1) + 1",
+        "spoken": "T of n equals T of n minus one plus one"
+      },
+      {
         "source": "Multiply an m×n matrix by an n×p matrix.",
         "spoken": "Multiply an m by n matrix by an n by p matrix."
       },
@@ -90,6 +94,10 @@
       {
         "source": "https://example.com/docs?page=2",
         "spoken": "example dot com"
+      },
+      {
+        "source": "Call fetch(https://example.com/docs?page=2) first.",
+        "spoken": "Call fetch, with example dot com first."
       }
     ],
     "rust": [

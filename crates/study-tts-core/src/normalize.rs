@@ -289,6 +289,21 @@ mod tests {
         );
     }
 
+    /// A word the lexicon names is found once the URL stuck to it is gone.
+    ///
+    /// Inside `a[0 … 1]`, which no rule reads, nothing later would find it.
+    #[test]
+    fn t1_e3_a_word_freed_from_a_url_still_reaches_its_lexicon_rule() {
+        let rules = lexicon(&[("kubectl", "cube control")])
+            .and_then(|exact| SpeechRules::new(exact, "en", UrlPolicy::Omit).ok())
+            .expect("a usable rule");
+
+        assert_eq!(
+            normalize_speech("a[0 kubectl,https://a.io/x 1]", &rules),
+            "a[0 cube control, 1]"
+        );
+    }
+
     /// Normalizing normalized text changes nothing, for any usable lexicon.
     ///
     /// Both the text and the lexicon are generated, because a fixed lexicon of
@@ -299,7 +314,7 @@ mod tests {
         const SEED: u64 = 0x5EED_E352;
         const DOCUMENTS: usize = 8_000;
         /// What a rule may name, with ADR-0001 §9.3's examples among them.
-        const TOKENS: [&str; 40] = [
+        const TOKENS: [&str; 46] = [
             "a",
             "C",
             "e",
@@ -335,6 +350,12 @@ mod tests {
             "us-east-1",
             "parseHTTP",
             "IPv4",
+            "f(n-1",
+            "n-k-1",
+            "O(2n)",
+            "v3.10",
+            "1\u{2013}10",
+            "x=HTTPS://a_b.io/c)",
             "vec![1,",
             "<",
             "@types/node",

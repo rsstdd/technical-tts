@@ -120,24 +120,51 @@ impl English<'_> {
             let said = if let Some(exact) = self.lexicon.speak(word) {
                 exact
             } else if let Some(url) = Url::find(word) {
-                let introduction = match self.urls {
-                    UrlPolicy::Domain => "",
-                    UrlPolicy::Describe => "a link to ",
-                    UrlPolicy::Omit => {
-                        let (opening, closing) = url.without_its_wrapping();
-                        pending.push_str(opening);
-                        close_after_omission(&mut settled, &pending, closing);
-                        continue;
+                if self.urls == UrlPolicy::Omit && url.stands_alone() {
+                    let (opening, closing) = url.without_its_wrapping();
+                    pending.push_str(&opening);
+                    if pending.is_empty()
+                        && let Some(last) = settled.last_mut()
+                    {
+                        close_after_omission(last, &closing);
+                        *last = self.settle_lexicon_words(last);
                     }
-                };
-                let said = self.exact_words(&format!("{introduction}{}", url.host));
-                format!("{}{said}{}", url.opening, url.closing)
+                    continue;
+                }
+                // Without its URL, the word may be one the lexicon names.
+                self.settle_lexicon_words(&self.settle_urls(word))
             } else {
                 word.to_owned()
             };
             settled.push(std::mem::take(&mut pending) + &said);
         }
         settled.join(" ")
+    }
+
+    /// Replaces every URL in a word by what the policy says for it.
+    fn settle_urls(&self, word: &str) -> String {
+        let (mut said, mut rest) = (String::new(), word);
+        while let Some(url) = Url::find(rest) {
+            said.push_str(url.before);
+            rest = url.after;
+            match self.urls {
+                UrlPolicy::Domain => {
+                    let host = url.spoken_host();
+                    said.push_str(&self.exact_words(host.as_deref().unwrap_or("a link")));
+                }
+                UrlPolicy::Describe => {
+                    let host = url.spoken_host().map(|host| format!(" to {host}"));
+                    let described = format!("a link{}", host.unwrap_or_default());
+                    said.push_str(&self.exact_words(&described));
+                }
+                // The comma after an omitted first argument separates nothing.
+                UrlPolicy::Omit if said.ends_with(OPENING) => {
+                    rest = rest.trim_start_matches(',');
+                }
+                UrlPolicy::Omit => {}
+            }
+        }
+        said + rest
     }
 
     /// Speaks the next word or phrase, and says how many words it read.
@@ -230,7 +257,7 @@ impl English<'_> {
             .or_else(|| {
                 token
                     .strip_suffix('%')
-                    .and_then(quantity)
+                    .and_then(amount)
                     .map(|n| n + " percent")
             })
             .or_else(|| attached_unit(token))
@@ -304,6 +331,7 @@ impl English<'_> {
                 (open == '(').then(|| self.function(head, inner))?
             })
             .or_else(|| is_letters(term).then(|| term.to_owned()))
+            .or_else(|| sum(term))
     }
 
     fn call(&self, head: &str, inner: &str) -> Option<String> {
@@ -367,6 +395,9 @@ impl English<'_> {
 
     /// A name built from several words, or a spelled acronym.
     fn compound(&self, token: &str) -> Option<String> {
+        if is_degree(token) {
+            return None;
+        }
         if token.contains("::") {
             return self.members(token.split("::").collect(), " ");
         }
@@ -435,10 +466,12 @@ impl English<'_> {
         words.join(" ")
     }
 
-    /// `us-east-1`, but never `1-10`, which may be a subtraction.
+    /// `us-east-1`, but never `1-10`, `n-1`, or `n-k-1`, which may subtract.
     fn numbered_kebab(&self, token: &str) -> Option<String> {
         let parts: Vec<&str> = token.split('-').collect();
-        let readable = parts.len() > 1
+        let variable = |part: &&str| is_letters(part) && part.chars().count() == 1;
+        let readable = parts.len() > 2
+            && !parts.iter().any(variable)
             && parts[0].starts_with(char::is_alphabetic)
             && parts.iter().all(|part| is_alphanumeric(part))
             && parts.iter().any(|part| is_digits(part));
@@ -478,59 +511,112 @@ impl English<'_> {
     }
 }
 
-/// One URL in a sentence, with its host already spoken.
+/// The first URL in a word, and the text on each side of it.
 struct Url<'a> {
-    opening: &'a str,
-    host: String,
-    closing: &'a str,
+    before: &'a str,
+    /// Everything between the scheme and the path, credentials included.
+    authority: &'a str,
+    after: &'a str,
 }
 
 impl<'a> Url<'a> {
+    /// Finds a URL anywhere in `word`, because code and prose both wrap them.
     fn find(word: &'a str) -> Option<Self> {
-        let unopened = word.trim_start_matches(OPENING);
-        let opening = &word[..word.len() - unopened.len()];
-        let mut url = unopened;
-        // A bracket the URL opened itself belongs to it.
-        while let Some(last) = url.chars().next_back().filter(|c| CLOSING.contains(c)) {
-            let opener = match last {
-                ')' => Some('('),
-                ']' => Some('['),
-                '}' => Some('{'),
-                _ => None,
-            };
-            if opener.is_some_and(|it| url.matches(it).count() >= url.matches(last).count()) {
-                break;
-            }
-            url = &url[..url.len() - last.len_utf8()];
-        }
-        let rest = url
-            .strip_prefix("https://")
-            .or_else(|| url.strip_prefix("http://"))?;
-        let authority = rest.split(['/', '?', '#']).next()?;
-        // Credentials before an `@` must never reach a listener.
-        let host = authority.rsplit('@').next()?;
-        let host = host.split(':').next()?.to_lowercase();
-        Some(Self {
-            opening,
-            host: spoken_host(host.strip_prefix("www.").unwrap_or(&host))?,
-            closing: &unopened[url.len()..],
+        word.char_indices().find_map(|(start, _)| {
+            let (before, url) = word.split_at(start);
+            let rest = &url[scheme_length(url)?..];
+            let (rest, after) = rest.split_at(address_length(before, rest));
+            let authority = rest.split(['/', '?', '#']).next()?;
+            // `https://` alone names a scheme and not a place.
+            (!authority.is_empty()).then_some(Self {
+                before,
+                authority,
+                after,
+            })
         })
     }
 
+    /// The host in words, or `None` when it has no readable name.
+    ///
+    /// Credentials before an `@` must never reach a listener.
+    fn spoken_host(&self) -> Option<String> {
+        let host = self.authority.rsplit('@').next()?;
+        let host = host.split(':').next()?.to_lowercase();
+        spoken_host(host.strip_prefix("www.").unwrap_or(&host))
+    }
+
+    /// Whether only a sentence's punctuation surrounds the URL.
+    fn stands_alone(&self) -> bool {
+        self.before.chars().all(|c| OPENING.contains(&c))
+            && self.after.chars().all(|c| CLOSING.contains(&c))
+    }
+
     /// The punctuation left once the URL and what enclosed it are gone.
-    fn without_its_wrapping(&self) -> (&'a str, &'a str) {
-        let (mut opening, mut closing) = (self.opening, self.closing);
-        while let (Some(open), Some(close)) = (opening.chars().next_back(), closing.chars().next())
-        {
-            if !matches!((open, close), ('(', ')') | ('[', ']') | ('{', '}'))
-                && !(open == close && matches!(open, '"' | '\''))
-            {
+    fn without_its_wrapping(&self) -> (String, String) {
+        let (mut opening, mut closing) = (self.before.to_owned(), self.after.to_owned());
+        while let Some(open) = opening.chars().next_back() {
+            let Some(index) = closing.find(closer_of(open)) else {
                 break;
-            }
-            opening = &opening[..opening.len() - 1];
-            closing = &closing[1..];
+            };
+            opening.pop();
+            closing.remove(index);
         }
         (opening, closing)
+    }
+}
+
+/// The length of an HTTP scheme that starts `text`, in either case.
+fn scheme_length(text: &str) -> Option<usize> {
+    ["https://", "http://"].into_iter().find_map(|scheme| {
+        let start = text.get(..scheme.len())?;
+        start.eq_ignore_ascii_case(scheme).then_some(scheme.len())
+    })
+}
+
+/// How much of `rest` belongs to the URL that `before` leads into.
+///
+/// A URL may hold brackets and quotes of its own, so only one that closes
+/// something in `before` ends it. Punctuation at its end is the sentence's.
+fn address_length(before: &str, rest: &str) -> usize {
+    let quote = before.chars().next_back().filter(|c| *c == '\'');
+    let mut open: Vec<char> = Vec::new();
+    let end = rest.char_indices().find(|&(index, character)| {
+        match character {
+            '"' | '<' | '>' | '`' => return true,
+            '(' | '[' | '{' => open.push(closer_of(character)),
+            ')' | ']' | '}' if open.last() == Some(&character) => {
+                open.pop();
+            }
+            ')' | ']' | '}' => {
+                return before.chars().any(|c| closer_of(c) == character);
+            }
+            ',' => return scheme_length(&rest[index + 1..]).is_some(),
+            _ => return Some(character) == quote,
+        }
+        false
+    });
+    let mut url = end.map_or(rest, |(end, _)| &rest[..end]);
+    while let Some(last) = url.chars().next_back().filter(|c| CLOSING.contains(c)) {
+        let balanced = OPENING.into_iter().any(|opener| {
+            opener != last
+                && closer_of(opener) == last
+                && url.matches(opener).count() >= url.matches(last).count()
+        });
+        if balanced {
+            break;
+        }
+        url = &url[..url.len() - last.len_utf8()];
+    }
+    url.len()
+}
+
+/// What closes an opening bracket; a quotation mark closes itself.
+fn closer_of(opener: char) -> char {
+    match opener {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        other => other,
     }
 }
 
@@ -543,7 +629,7 @@ fn spoken_host(host: &str) -> Option<String> {
         .split('.')
         .map(|label| {
             let parts: Option<Vec<String>> = label
-                .split('-')
+                .split(['-', '_'])
                 .map(|part| integer(part).or_else(|| is_alphanumeric(part).then(|| part.into())))
                 .collect();
             parts.map(|parts| parts.join(" "))
@@ -553,16 +639,18 @@ fn spoken_host(host: &str) -> Option<String> {
 }
 
 /// Adds what followed an omitted URL to the word before it.
-fn close_after_omission(settled: &mut [String], pending: &str, closing: &str) {
-    if let Some(last) = settled.last_mut()
-        && pending.is_empty()
-    {
+fn close_after_omission(last: &mut String, closing: &str) {
+    if closing.starts_with(PAUSES) {
         let paused = last.ends_with(PAUSES);
         last.push_str(if paused {
             closing.trim_start_matches(PAUSES)
         } else {
             closing
         });
+    } else if !closing.is_empty() {
+        // `(foo, <url>)` held a list that ends one item earlier now.
+        last.truncate(last.trim_end_matches(',').len());
+        last.push_str(closing);
     }
 }
 
@@ -624,12 +712,7 @@ pub(crate) fn brackets_balance<'a>(words: impl Iterator<Item = &'a str>) -> bool
 fn split_bracketed(token: &str) -> Option<(&str, char, &str)> {
     let start = token.find(['(', '[', '{', '<'])?;
     let open = token[start..].chars().next()?;
-    let close = match open {
-        '(' => ')',
-        '[' => ']',
-        '{' => '}',
-        _ => '>',
-    };
+    let close = if open == '<' { '>' } else { closer_of(open) };
     let inner = token[start + 1..].strip_suffix(close)?;
     let mut depth = 0_usize;
     for character in inner.chars() {
@@ -837,13 +920,21 @@ fn status_code(token: &str) -> Option<String> {
 /// A number with the unit after it, singular for exactly one.
 fn measured(number: &str, unit: &str) -> Option<String> {
     let &(_, name) = UNITS.iter().find(|(symbol, _)| *symbol == unit)?;
-    let said = quantity(number)?;
+    let said = amount(number)?;
     let plural = if number == "1" || name.ends_with("hertz") {
         ""
     } else {
         "s"
     };
     Some(format!("{said} {name}{plural}"))
+}
+
+/// A number, or an en-dash range of them, that a unit or percent follows.
+fn amount(token: &str) -> Option<String> {
+    match token.split_once('\u{2013}') {
+        Some((from, to)) => Some(format!("{} to {}", unsigned(from)?, unsigned(to)?)),
+        None => quantity(token),
+    }
 }
 
 fn attached_unit(token: &str) -> Option<String> {
@@ -931,7 +1022,7 @@ fn version(token: &str) -> Option<String> {
     const PREFIXES: [(char, &str); 3] = [('v', "version"), ('^', "caret"), ('~', "tilde")];
     for (prefix, said) in PREFIXES {
         if let Some(rest) = token.strip_prefix(prefix) {
-            let number = release(rest).or_else(|| {
+            let number = release(rest, 2).or_else(|| {
                 let unsigned_number = rest.starts_with(|c: char| c.is_ascii_digit());
                 // `~5` says approximately five.
                 (unsigned_number && (prefix != '~' || rest.contains('.')))
@@ -940,17 +1031,21 @@ fn version(token: &str) -> Option<String> {
             return number.map(|number| format!("{said} {number}"));
         }
     }
-    release(token)
+    release(token, 3)
 }
 
-/// A three-part version and any pre-release after it.
-fn release(token: &str) -> Option<String> {
+/// A version of `fewest` to three parts, and any pre-release after it.
+///
+/// Two parts are a version only after a prefix: `3.10` alone may be a decimal.
+fn release(token: &str, fewest: usize) -> Option<String> {
     let (core, pre_release) = match token.split_once('-') {
         Some((core, pre_release)) => (core, Some(pre_release)),
         None => (token, None),
     };
     let parts: Option<Vec<String>> = core.split('.').map(count).collect();
-    let core = parts.filter(|parts| parts.len() == 3)?.join(" point ");
+    let core = parts
+        .filter(|parts| (fewest..=3).contains(&parts.len()))?
+        .join(" point ");
     let Some(pre_release) = pre_release else {
         return Some(core);
     };
@@ -987,6 +1082,38 @@ fn dimensions(token: &str) -> Option<String> {
     sides.map(|sides| sides.join(" by "))
 }
 
+/// `n-1` and `n-k+1` as arithmetic, which only a formula's brackets prove.
+///
+/// Outside them `n-1` is left as written, and `well-known` is never a sum.
+fn sum(term: &str) -> Option<String> {
+    let mut said = String::new();
+    let mut operand = 0;
+    for (index, sign) in term.match_indices(['-', '+']) {
+        let word = if sign == "-" { "minus" } else { "plus" };
+        said += &format!("{} {word} ", factor(&term[operand..index])?);
+        operand = index + 1;
+    }
+    Some(said + &factor(&term[operand..])?)
+}
+
+/// A number, or one letter with a count or a power, as in `2n²`.
+fn factor(token: &str) -> Option<String> {
+    let letters = token.trim_start_matches(|c: char| c.is_ascii_digit());
+    let count = &token[..token.len() - letters.len()];
+    if letters.is_empty() {
+        return quantity(count);
+    }
+    let base = letters.trim_end_matches(['\u{b2}', '\u{b3}']);
+    if base.chars().count() != 1 || !is_letters(base) {
+        return None;
+    }
+    let said = power(letters).or_else(|| (base == letters).then(|| letters.to_owned()))?;
+    match count {
+        "" => Some(said),
+        count => Some(format!("{} {said}", quantity(count)?)),
+    }
+}
+
 fn quantity_or_letters(token: &str) -> Option<String> {
     quantity(token).or_else(|| is_letters(token).then(|| token.to_owned()))
 }
@@ -1015,6 +1142,23 @@ fn is_word(token: &str) -> bool {
 /// Words joined by underscores.
 fn is_identifier(token: &str) -> bool {
     token.starts_with(char::is_alphabetic) && token.split('_').all(is_alphanumeric)
+}
+
+/// `Ph.D`, `M.Sc`, and `PhD`, which a voice already reads as a degree.
+///
+/// Dotted degrees are short capitalized parts, at least one a single letter.
+/// `Math.E` has a longer part, so it stays a name.
+fn is_degree(token: &str) -> bool {
+    let singular = token.strip_suffix('s').unwrap_or(token);
+    if singular == "PhD" {
+        return true;
+    }
+    let parts: Vec<&str> = singular.trim_end_matches('.').split('.').collect();
+    parts.len() > 1
+        && parts.iter().any(|part| part.chars().count() == 1)
+        && parts.iter().all(|part| {
+            is_letters(part) && part.chars().count() <= 3 && part.starts_with(char::is_uppercase)
+        })
 }
 
 /// `IDs`, whose last capital does not start a word.
@@ -1180,6 +1324,176 @@ mod tests {
                 "well-known e.g. word(s) IDs SQL NOT",
             ),
             ("Vec<&'a str> f({}) a::", "Vec<&'a str> f({}) a::"),
+        ]);
+    }
+
+    /// §Amendment 6: a hyphen is never dropped where it may subtract.
+    #[test]
+    fn t1_e3_a_subtraction_is_never_spoken_as_a_name() {
+        assert_spoken(&[
+            ("T(n-1) + 1", "T of n minus one plus one"),
+            ("O(n-k-1)", "order n minus k minus one"),
+            ("f(n+1)", "f of n plus one"),
+            ("O(2n), O(2n\u{b2})", "order two n, order two n squared"),
+            ("n-1 len-1 n-k-1", "n-1 len-1 n-k-1"),
+            ("UTF-8 GPT-4", "UTF-8 GPT-4"),
+            ("us-east-1", "us east one"),
+            ("f(well-known)", "f, with well-known"),
+        ]);
+    }
+
+    /// §Amendment 6: after `v`, `^`, or `~` each part is a whole number.
+    #[test]
+    fn t1_e3_a_prefixed_version_reads_each_part_as_a_number() {
+        assert_spoken(&[
+            ("v3.10", "version three point ten"),
+            ("^3.10 ~3.10", "caret three point ten tilde three point ten"),
+            ("v3.10-beta", "version three point ten, beta"),
+            ("3.10", "three point one zero"),
+            ("v2", "version two"),
+        ]);
+    }
+
+    /// §Amendment 6: a unit after a range is spoken, and its ends are never
+    /// years.
+    #[test]
+    fn t1_e3_a_range_keeps_its_unit() {
+        assert_spoken(&[
+            ("1\u{2013}10 ms", "one to ten milliseconds"),
+            ("1\u{2013}10ms", "one to ten milliseconds"),
+            ("10\u{2013}20%", "ten to twenty percent"),
+            (
+                "2000\u{2013}3000 MB",
+                "two thousand to three thousand megabytes",
+            ),
+            ("1-10 ms", "1-10 ms"),
+        ]);
+    }
+
+    /// Each limit, on both of its sides.
+    #[test]
+    fn t1_e3_each_limit_holds_at_its_boundary() {
+        assert_spoken(&[
+            ("HTTP 99", "H T T P ninety-nine"),
+            ("HTTP 100", "H T T P status one hundred"),
+            ("HTTP 599", "H T T P status five ninety-nine"),
+            ("HTTP 600", "H T T P six hundred"),
+            ("1899-12-31", "1899-12-31"),
+            ("1900-01-01", "January first, nineteen hundred"),
+            ("2099-12-31", "December thirty-first, twenty ninety-nine"),
+            ("2100-01-01", "2100-01-01"),
+        ]);
+        let longest = "a".repeat(MAX_EXPRESSION_BYTES - "f(b, )".len());
+        assert_eq!(
+            speak(&format!("f(b, {longest})")),
+            format!("f, with b, {longest}")
+        );
+        let too_long = format!("f(b, {longest}a)");
+        assert_eq!(speak(&too_long), too_long);
+    }
+
+    /// §Amendment 6: a URL is found wherever it sits, under every policy, and
+    /// nothing past its host is ever spoken.
+    #[test]
+    fn t1_e3_a_url_inside_other_text_follows_the_policy() {
+        /// The source, then its speech under `domain`, `describe`, and `omit`.
+        const CASES: [[&str; 4]; 9] = [
+            [
+                "fetch(https://user:pw@a.io/p?token=abc).",
+                "fetch, with a dot io.",
+                "fetch, with a link to a dot io.",
+                "fetch.",
+            ],
+            [
+                "fetch(https://a.io/p).then(x)",
+                "fetch(a dot io).then(x)",
+                "fetch(a link to a dot io).then(x)",
+                "fetch().then(x)",
+            ],
+            [
+                "get(https://a.io, x)",
+                "get, with a dot io, x",
+                "get, with a link to a dot io, x",
+                "get, with x",
+            ],
+            [
+                "get(x, https://a.io)",
+                "get, with x, a dot io",
+                "get, with x, a link to a dot io",
+                "get, with x",
+            ],
+            [
+                "url:https://a.io/x?k=v end",
+                "url:a dot io end",
+                "url:a link to a dot io end",
+                "url: end",
+            ],
+            [
+                "see HTTPS://A.io/x",
+                "see a dot io",
+                "see a link to a dot io",
+                "see",
+            ],
+            [
+                "see https://my_host.io/a?token=abc",
+                "see my host dot io",
+                "see a link to my host dot io",
+                "see",
+            ],
+            [
+                "see https://[::1]:80/x?token=abc",
+                "see a link",
+                "see a link",
+                "see",
+            ],
+            [
+                "see the https:// prefix",
+                "see the https:// prefix",
+                "see the https:// prefix",
+                "see the https:// prefix",
+            ],
+        ];
+        for [source, expected @ ..] in CASES {
+            let policies = [UrlPolicy::Domain, UrlPolicy::Describe, UrlPolicy::Omit];
+            for (urls, expected) in policies.into_iter().zip(expected) {
+                let lexicon = &Lexicon::default();
+                let said = English { lexicon, urls }.speak(source);
+                assert_eq!(said, expected, "{urls:?} of {source:?}");
+            }
+        }
+    }
+
+    /// Omitting a URL leaves the punctuation around it whole.
+    #[test]
+    fn t1_e3_an_omitted_url_leaves_no_stray_punctuation() {
+        for (source, expected) in [
+            ("Read \"https://a.io,\" she said.", "Read, she said."),
+            ("(See https://a.io, https://b.io)", "(See)"),
+            ("(See https://a.io/x_(y).)", "(See.)"),
+            ("Use x (https://a.io), then y.", "Use x, then y."),
+            ("\"https://a.io is good\"", "\"is good\""),
+        ] {
+            let (lexicon, urls) = (&Lexicon::default(), UrlPolicy::Omit);
+            assert_eq!(
+                English { lexicon, urls }.speak(source),
+                expected,
+                "source {source:?}"
+            );
+        }
+    }
+
+    /// §Amendment 6: a degree is left as written, and a short member of a
+    /// longer name is still spoken.
+    #[test]
+    fn t1_e3_an_academic_degree_is_not_read_as_a_name() {
+        assert_spoken(&[
+            ("A Ph.D. student,", "A Ph.D. student,"),
+            ("(Ph.D.), Ph.D", "(Ph.D.), Ph.D"),
+            ("Ph.D.s Ph.Ds PhD PhDs", "Ph.D.s Ph.Ds PhD PhDs"),
+            ("M.Sc. B.Sc. Ed.D.", "M.Sc. B.Sc. Ed.D."),
+            ("Math.E", "math dot e"),
+            ("Foo.Bar", "foo dot bar"),
+            ("os.Sc", "os dot sc"),
         ]);
     }
 
