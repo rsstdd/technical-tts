@@ -848,9 +848,8 @@ mode is cheapest to design against and most expensive to inherit.
   the plan review, https://github.com/rsstdd/technical-tts/issues/22#issuecomment-6233517625.
 - This story lands in three branches. The first, recorded by `E3-S2-INTERFACE-CHANGE-001`, carries
   tasks 2 and 6 and the two `t1_` tests and the `t2_` test above. The second, recorded by that
-  record's Amendment 3, carries task 1 and both `t3_` tests. **Still open:** tasks 3 through 5, in
-  the third, whose rules need a signed amendment first and whose effect the golden corpus will
-  show; and the listening review, owed before the story closes.
+  record's Amendment 3, carries task 1 and both `t3_` tests. The third, recorded by its Amendments 4
+  through 6, carries tasks 3 through 5. **Still open:** the listening review, owed before the story closes.
 
 ### Story E3-S3 — Display/spoken transformation audit
 

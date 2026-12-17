@@ -10,7 +10,7 @@
 use std::error::Error;
 
 use serde_json::Value;
-use study_tts_core::{Lexicon, normalize_speech};
+use study_tts_core::{Lexicon, SpeechRules, UrlPolicy, normalize_speech};
 
 /// Where the approved corpus lives.
 ///
@@ -45,6 +45,7 @@ pub struct GoldenSpeechReview {
 pub fn review_golden_speech(corpus: &str) -> Result<GoldenSpeechReview, Box<dyn Error>> {
     let mut document: Value = serde_json::from_str(corpus)?;
     let lexicon = Lexicon::from_json(document["lexicon"].to_string().as_bytes())?;
+    let rules = SpeechRules::new(lexicon, "en", UrlPolicy::Domain)?;
     let cases = document["cases"]
         .as_object_mut()
         .ok_or("the corpus needs a `cases` object")?;
@@ -60,7 +61,7 @@ pub fn review_golden_speech(corpus: &str) -> Result<GoldenSpeechReview, Box<dyn 
                 .as_str()
                 .ok_or_else(|| format!("a case under `{subject}` needs a `source`"))?
                 .to_owned();
-            let spoken = Value::from(normalize_speech(&source, &lexicon));
+            let spoken = Value::from(normalize_speech(&source, &rules));
             if case["spoken"] != spoken {
                 diff.push_str(&format!(
                     "{subject}: \"{source}\"\n  - {}\n  + {spoken}\n",

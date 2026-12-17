@@ -615,6 +615,57 @@ fn t4_e3_a_conflicting_lexicon_is_refused_without_writing() {
     assert!(!out.exists(), "a refused compilation writes nothing");
 }
 
+/// `--urls` reaches the written speech, and its default is the host.
+#[test]
+fn t4_e3_compile_speaks_urls_as_the_option_says() {
+    const CASES: [(&[&str], &str); 4] = [
+        (&[], "Read example dot com today."),
+        (&["--urls", "domain"], "Read example dot com today."),
+        (
+            &["--urls", "describe"],
+            "Read a link to example dot com today.",
+        ),
+        (&["--urls", "omit"], "Read today."),
+    ];
+    let workspace = TempDir::new().expect("create a workspace");
+    let source = workspace.path().join("lesson.md");
+    std::fs::write(&source, "# Links\n\nRead https://example.com/docs today.\n")
+        .expect("write the source");
+
+    for (case, (options, expected)) in CASES.into_iter().enumerate() {
+        let out = workspace.path().join(format!("lesson-{case}.json"));
+        let (source, out_argument) = (source.display().to_string(), out.display().to_string());
+        let mut arguments = vec![
+            "lesson",
+            "compile",
+            &source,
+            "--out",
+            &out_argument,
+            "--lesson-id",
+            "e3-s2-urls",
+            "--speaker",
+            "narrator=synthetic-test-voice-v1",
+        ];
+        arguments.extend(options);
+
+        let compiled = study_tts(&arguments);
+
+        assert_eq!(
+            compiled.status.code(),
+            Some(0),
+            "{options:?} compiles: {}",
+            stderr_of(&compiled)
+        );
+        let written = std::fs::read(&out).expect("the draft is on disk");
+        let lesson: serde_json::Value =
+            serde_json::from_slice(&written).expect("the draft is JSON");
+        assert_eq!(
+            lesson["segments"][0]["spoken_text"], expected,
+            "{options:?}"
+        );
+    }
+}
+
 /// A malformed `pronounce` entry stops the compilation it used to pass
 /// through unnoticed.
 #[test]

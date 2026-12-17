@@ -40,8 +40,8 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::{
     AuthoredLesson, DeliveryStyle, LessonSegment, LessonSource, Lexicon, LexiconError,
-    ReviewStatus, RuleLocation, SegmentRole, SourceContentHash, SpeakerDeclaration,
-    lesson::MAX_SEGMENT_TEXT_BYTES, normalize_speech,
+    ReviewStatus, RuleLocation, SegmentRole, SourceContentHash, SpeakerDeclaration, SpeechRules,
+    UrlPolicy, lesson::MAX_SEGMENT_TEXT_BYTES, normalize_speech,
 };
 
 /// How many source blocks one document may hold.
@@ -298,6 +298,18 @@ pub enum CompileError {
         normalized_bytes: usize,
         /// Largest accepted spoken text.
         max_bytes: usize,
+    },
+
+    /// Leaving out a block's URLs leaves nothing to say.
+    #[error(
+        "source block `{block}` at byte {offset} holds only URLs, and this compilation omits \
+         them; its author must add words, or compile with another URL policy"
+    )]
+    OnlyOmittedUrls {
+        /// Reference of the block.
+        block: String,
+        /// Where the block starts in the source document.
+        offset: usize,
     },
 
     /// The document holds nothing a voice could read.
@@ -823,6 +835,8 @@ pub struct CompileRequest {
     pub pause_after_ms: u32,
     /// Exact spoken forms the project has decided, empty when it has none.
     pub lexicon: Lexicon,
+    /// What is said for a URL, which applies to English lessons only.
+    pub urls: UrlPolicy,
 }
 
 /// Compiles a source document into a lesson an author then reviews.
@@ -834,12 +848,12 @@ pub struct CompileRequest {
 /// One segment per prose block — paragraph, list item, quotation, and a
 /// linearized table. A heading is recorded as a source block and emits no
 /// segment, and neither does a fenced code block: §9.2 asks that code be
-/// preserved "separately from conceptual prose", and whether code is read
-/// literally or explained is ADR-0001 §9.3's question, which E3-S2 owns.
+/// preserved "separately from conceptual prose", and what a listener needs
+/// from it is the author's to explain.
 ///
 /// `display_text` is the block as written and `spoken_text` is that text
-/// through [`crate::normalize_speech`], with the request's lexicon and every
-/// `pronounce` entry in the document.
+/// through [`crate::normalize_speech`], with the request's language, URL
+/// policy, and lexicon, and every `pronounce` entry in the document.
 ///
 /// # Errors
 ///
@@ -847,7 +861,8 @@ pub struct CompileRequest {
 /// when the document opens with no heading to take a title from,
 /// [`CompileError::MalformedDirective`] for a `pronounce` entry that is not
 /// `token = spoken form`, [`CompileError::Lexicon`] when an entry is unusable
-/// or contradicts another rule,
+/// contradicts another rule, or would be changed by a generic one,
+/// [`CompileError::OnlyOmittedUrls`] when omission leaves a block nothing,
 /// [`CompileError::NormalizedTextTooLong`] when normalization expands a block
 /// past the spoken limit, and [`CompileError::NoProseToSpeak`] when it holds
 /// nothing a voice could read.
@@ -880,6 +895,7 @@ pub fn compile_lesson(
     // Every directive is read before any text is spoken, so where a block sits
     // in the document cannot change how the document sounds.
     let lexicon = with_directives(request.lexicon, &blocks)?;
+    let rules = SpeechRules::new(lexicon, &request.language, request.urls)?;
 
     let segments = blocks
         .iter()
@@ -895,7 +911,7 @@ pub fn compile_lesson(
                 role: request.role,
                 source_refs: vec![block.id.clone()],
                 display_text: block.text.clone(),
-                spoken_text: spoken_text(block, &lexicon)?,
+                spoken_text: spoken_text(block, &rules)?,
                 style: request.style,
                 pause_after_ms: request.pause_after_ms,
                 // Never `approved`. A compiler cannot have performed the
@@ -977,7 +993,7 @@ fn with_directives(mut lexicon: Lexicon, blocks: &[SourceBlock]) -> Result<Lexic
             lexicon.add(location, source, spoken)?;
         }
     }
-    lexicon.refuse_rewritten_forms()?;
+    lexicon.settle()?;
     Ok(lexicon)
 }
 
@@ -986,11 +1002,17 @@ fn with_directives(mut lexicon: Lexicon, blocks: &[SourceBlock]) -> Result<Lexic
 /// A block already over the limit as written passes through untouched: the
 /// lesson gate refuses it by the author's own byte count, which is the true
 /// cause, and expanding it first would spend memory on a certain refusal.
-fn spoken_text(block: &SourceBlock, lexicon: &Lexicon) -> Result<String, CompileError> {
+fn spoken_text(block: &SourceBlock, rules: &SpeechRules) -> Result<String, CompileError> {
     if block.text.len() > MAX_SEGMENT_TEXT_BYTES {
         return Ok(block.text.clone());
     }
-    let spoken = normalize_speech(&block.text, lexicon);
+    let spoken = normalize_speech(&block.text, rules);
+    if !spoken.contains(char::is_alphanumeric) && block.text.contains(char::is_alphanumeric) {
+        return Err(CompileError::OnlyOmittedUrls {
+            block: block.id.clone(),
+            offset: block.span.start,
+        });
+    }
     if spoken.len() > MAX_SEGMENT_TEXT_BYTES {
         return Err(CompileError::NormalizedTextTooLong {
             block: block.id.clone(),
@@ -1035,7 +1057,7 @@ mod tests {
     };
     use crate::{
         DeliveryStyle, Lexicon, LexiconError, ReviewStatus, RuleLocation, SegmentRole,
-        SpeakerDeclaration,
+        SpeakerDeclaration, UrlPolicy,
     };
 
     /// Every kind ADR-0001 §9.1 enumerates is told apart from the others.
@@ -1407,6 +1429,7 @@ mod tests {
             style: DeliveryStyle::CalmExplanatory,
             pause_after_ms: 75,
             lexicon: Lexicon::default(),
+            urls: UrlPolicy::Domain,
         }
     }
 
@@ -1662,6 +1685,56 @@ mod tests {
         assert_eq!(lesson.segments[0].spoken_text, "H T T P, the protocol.");
     }
 
+    /// Each URL policy says what it promises, and none empties a block.
+    #[test]
+    fn t1_e3_a_url_policy_decides_what_is_said_for_a_url() {
+        const PROSE: &str = "See (https://example.com/docs), then https://b.io.";
+        const CASES: [(UrlPolicy, &str); 3] = [
+            (UrlPolicy::Domain, "See (example dot com), then b dot io."),
+            (
+                UrlPolicy::Describe,
+                "See (a link to example dot com), then a link to b dot io.",
+            ),
+            (UrlPolicy::Omit, "See, then."),
+        ];
+        for (urls, expected) in CASES {
+            let request = CompileRequest { urls, ..request() };
+            let lesson = compile_lesson(&format!("# Title\n\n{PROSE}\n"), request)
+                .expect("the block has words of its own");
+            assert_eq!(lesson.segments[0].spoken_text, expected, "{urls:?}");
+        }
+
+        let request = CompileRequest {
+            urls: UrlPolicy::Omit,
+            ..request()
+        };
+        assert_eq!(
+            compile_lesson("# Title\n\nhttps://example.com\n", request)
+                .expect_err("nothing is left to say"),
+            CompileError::OnlyOmittedUrls {
+                block: "block-002".to_owned(),
+                offset: 9
+            }
+        );
+    }
+
+    /// Only an English lesson is given English words.
+    #[test]
+    fn t1_e3_a_lesson_in_another_language_keeps_its_numbers() {
+        for (language, spoken) in [
+            ("en", "port eighty"),
+            ("en-GB", "port eighty"),
+            ("fr", "port 80"),
+        ] {
+            let request = CompileRequest {
+                language: language.to_owned(),
+                ..request()
+            };
+            let lesson = compile_lesson("# Title\n\nport 80\n", request).expect("prose compiles");
+            assert_eq!(lesson.segments[0].spoken_text, spoken, "{language}");
+        }
+    }
+
     /// Text that outgrows the limit by being normalized is refused as that.
     ///
     /// `DELIVERY-PLAN.md` §E3-S2 §Open. The wrong implementations this rejects
@@ -1672,8 +1745,13 @@ mod tests {
         let authored = word.repeat(MAX_SEGMENT_TEXT_BYTES / word.len());
         let authored = authored.trim_end();
         let document = format!("# Title\n\n{authored}\n");
+        // Not English, so that nothing spells the acronym out.
+        let as_written = CompileRequest {
+            language: "fr".to_owned(),
+            ..request()
+        };
         assert!(
-            compile_lesson(&document, request()).is_ok(),
+            compile_lesson(&document, as_written).is_ok(),
             "the block fits as written"
         );
 

@@ -26,6 +26,7 @@ mod approval;
 mod canonical;
 mod contract;
 mod digest;
+mod english;
 mod identity;
 mod job;
 mod language;
@@ -53,6 +54,7 @@ pub use contract::{
     SuccessorCompatibility,
 };
 pub use digest::{BLAKE3_HEX_PATTERN, is_blake3_hex};
+pub use english::UrlPolicy;
 pub use identity::{
     CACHE_SCHEMA_VERSION, DeterminismClass, MAX_REVISION_BYTES, MalformedModelArtifactsHash,
     MalformedRevision, MalformedWorkerBundleHash, ModelArtifactsHash, Revision,
@@ -77,7 +79,7 @@ pub use markdown::{
     CompileError, CompileRequest, MAX_SOURCE_BLOCKS, PRONUNCIATION_FENCE, SourceBlock,
     SourceBlockKind, compile_lesson, parse_source,
 };
-pub use normalize::normalize_speech;
+pub use normalize::{SpeechRules, normalize_speech};
 pub use plan::{
     BASE_TAKE, CANONICAL_BITS_PER_SAMPLE, CANONICAL_CHANNELS, CANONICAL_SAMPLE_FORMAT,
     CANONICAL_SAMPLE_RATE, CacheKey, MalformedCacheKey, MalformedPlanHash, PLAN_SCHEMA_STEM,

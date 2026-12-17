@@ -374,6 +374,7 @@ mod tests {
             style: DeliveryStyle::CalmExplanatory,
             pause_after_ms: 75,
             lexicon: Lexicon::default(),
+            urls: study_tts_core::UrlPolicy::Domain,
         }
     }
 
