@@ -31,6 +31,7 @@ The root `AGENTS.md` governs the whole repository; this file adds the rules and 
 | Evidence filing rules | `evidence/README.md` |
 | Document version rule (major refused, older minor accepted) | `docs/governance/INTERFACE-FREEZE-AND-CHANGE-CONTROL.md` ↔ `study-tts-core/src/schema.rs` (must agree) |
 | Lesson schema, validation, and located diagnostics | `study-tts-core/src/lesson.rs` |
+| Speech normalization and the project lexicon | `study-tts-core/src/normalize.rs` and `lexicon.rs` ↔ `docs/architecture/E3-S2-INTERFACE-CHANGE-001.md` (must agree) |
 | Declared voice resolution into the synthesis key | `study-tts-runtime/src/voice_gate.rs` |
 | BCP 47 language tag, checked and case-normalized | `study-tts-core/src/language.rs` |
 | Explicit take selection document, and its reconciliation with a plan | `study-tts-core/src/takes.rs` |

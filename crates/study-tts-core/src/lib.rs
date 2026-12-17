@@ -30,7 +30,9 @@ mod identity;
 mod job;
 mod language;
 mod lesson;
+mod lexicon;
 mod markdown;
+mod normalize;
 mod plan;
 mod release;
 mod rights;
@@ -68,10 +70,14 @@ pub use lesson::{
     MalformedSourceContentHash, ReviewStatus, SegmentRole, SourceContentHash, SpeakerDeclaration,
     ValidatedLesson, validate_lesson_id, validate_segment_id,
 };
+pub use lexicon::{
+    LEXICON_SCHEMA_VERSION, Lexicon, LexiconError, MAX_LEXICON_JSON_BYTES, RuleLocation,
+};
 pub use markdown::{
     CompileError, CompileRequest, MAX_SOURCE_BLOCKS, PRONUNCIATION_FENCE, SourceBlock,
     SourceBlockKind, compile_lesson, parse_source,
 };
+pub use normalize::normalize_speech;
 pub use plan::{
     BASE_TAKE, CANONICAL_BITS_PER_SAMPLE, CANONICAL_CHANNELS, CANONICAL_SAMPLE_FORMAT,
     CANONICAL_SAMPLE_RATE, CacheKey, MalformedCacheKey, MalformedPlanHash, PLAN_SCHEMA_STEM,

@@ -26,8 +26,8 @@ use study_tts_runtime::{
     HardwareEnvironmentId, JobRepository, PreviewServiceBundle, PublicationError, ResumeRequest,
     WorkerConfiguration, WorkerTtsExecutor, accept_current_takes, approve_preview,
     build_preview_with_services, compile_source, current_run_report, diagnose, live_cache_keys,
-    load_lesson, prune_candidates, resume_preview_with_services, retained_lesson_path,
-    scaffold_lesson,
+    load_lesson, load_lexicon, prune_candidates, resume_preview_with_services,
+    retained_lesson_path, scaffold_lesson,
 };
 
 mod exit;
@@ -385,6 +385,11 @@ enum LessonCommand {
         /// naming it twice is noise.
         #[arg(long)]
         voice: Option<String>,
+        /// Project lexicon giving exact tokens their spoken forms.
+        ///
+        /// Without one, only the generic speech rules apply.
+        #[arg(long)]
+        lexicon: Option<PathBuf>,
     },
 }
 
@@ -910,14 +915,33 @@ fn run_lesson(lesson: LessonCommand) -> Result<String, BuildError> {
             language,
             speakers,
             voice,
-        } => compile_lesson_source(
-            &source,
-            &out,
-            &lesson_id,
-            &language,
-            &speakers,
-            voice.as_deref(),
-        ),
+            lexicon,
+        } => {
+            let (speakers, speaker) = resolve_speakers(&speakers, voice)?;
+            let lexicon = lexicon
+                .as_deref()
+                .map(load_lexicon)
+                .transpose()?
+                .unwrap_or_default();
+            compile_source(
+                &source,
+                &out,
+                CompileRequest {
+                    lesson_id,
+                    language,
+                    speakers,
+                    speaker,
+                    // ADR-0001 §7.4 level 5, "compiled safe default", and
+                    // uniform on purpose: no Markdown structure implies a role,
+                    // so a per-block guess would invent review metadata.
+                    role: SegmentRole::Explanation,
+                    style: DeliveryStyle::CalmExplanatory,
+                    pause_after_ms: COMPILED_PAUSE_AFTER_MS,
+                    lexicon,
+                },
+            )?;
+            Ok(format!("compiled draft lesson: {}", out.display()))
+        }
     }
 }
 
@@ -928,20 +952,11 @@ fn run_lesson(lesson: LessonCommand) -> Result<String, BuildError> {
 /// editing the draft.
 const COMPILED_PAUSE_AFTER_MS: u32 = 75;
 
-/// Compiles one Markdown document, resolving §7.4 level 1 and level 5 values.
-///
-/// The role, style, and pause defaults are level 5 — "compiled safe default" —
-/// and they are deliberately uniform: the role vocabulary is seventeen closed
-/// values and no Markdown structure implies any of them, so a per-block guess
-/// would invent the review metadata an author is meant to assign.
-fn compile_lesson_source(
-    source: &Path,
-    out: &Path,
-    lesson_id: &str,
-    language: &str,
+/// Resolves the declared speakers and the one compiled segments use.
+fn resolve_speakers(
     speakers: &[(String, String)],
-    voice: Option<&str>,
-) -> Result<String, BuildError> {
+    voice: Option<String>,
+) -> Result<(BTreeMap<String, SpeakerDeclaration>, String), BuildError> {
     // Inserted one at a time rather than collected: a `BTreeMap` built from an
     // iterator keeps the last binding for a repeated key, and `study-tts-core`
     // refuses exactly that in a lesson document: `DuplicateSpeaker` says a
@@ -964,7 +979,7 @@ fn compile_lesson_source(
     }
 
     let speaker = match voice {
-        Some(named) => named.to_owned(),
+        Some(named) => named,
         None if declared.len() == 1 => declared
             .keys()
             .next()
@@ -982,20 +997,7 @@ fn compile_lesson_source(
         }
     };
 
-    compile_source(
-        source,
-        out,
-        CompileRequest {
-            lesson_id: lesson_id.to_owned(),
-            language: language.to_owned(),
-            speakers: declared,
-            speaker,
-            role: SegmentRole::Explanation,
-            style: DeliveryStyle::CalmExplanatory,
-            pause_after_ms: COMPILED_PAUSE_AFTER_MS,
-        },
-    )?;
-    Ok(format!("compiled draft lesson: {}", out.display()))
+    Ok((declared, speaker))
 }
 
 /// Reads every accepted takes document a prune must treat as a retention root.

@@ -55,7 +55,7 @@ into place, and the directory synchronized after.
 
 ```
 study-tts lesson compile <source.md> --out <lesson.json> --lesson-id <id> \
-    --speaker <name>=<voice-profile>
+    --speaker <name>=<voice-profile> [--lexicon <lexicon.json>]
 ```
 
 ADR-0001 §9.2 bounds what this does: it is deterministic and it invents nothing. Headings, prose,
@@ -66,10 +66,10 @@ reference names a position in a document you can identify.
 
 What it does **not** do, and why each matters to you:
 
-- **Nothing is normalized.** `spoken_text` is a copy of `display_text`. Numbers, acronyms,
-  identifiers, and URLs are read exactly as written until E3-S2 lands the normalizer, so a line
-  like `charCodeAt(0)` will be spoken as the characters it contains. Editing `spoken_text` by hand
-  is how you fix that today, and §3 is where you decide what it should say.
+- **Most technical speech is not normalized yet.** `spoken_text` gets consistent Unicode,
+  whitespace, and quotation marks, and an em dash becomes a comma; `display_text` stays as you
+  wrote it. Numbers, acronyms, identifiers, and URLs still pass through as written until the rest
+  of E3-S2 lands. Give a token its spoken form in a lexicon, below, or edit `spoken_text` by hand.
 - **Every segment is `draft`.** A compiler has reviewed nothing. `study-tts lesson validate` will
   therefore **refuse** a freshly compiled lesson, naming `review_status` — that refusal is
   expected, and §3 and §4 are the work it is pointing at.
@@ -83,9 +83,40 @@ What it does **not** do, and why each matters to you:
 - **An existing `--out` is never replaced.** Compile to a new name and diff, or move your edited
   lesson aside first.
 
+A **lexicon** gives exact tokens their spoken forms, and wins over every generic rule:
+
+```json
+{
+  "schema_version": "1.0",
+  "rules": [{ "source": "kubectl", "spoken": "cube control" }]
+}
+```
+
+A `source` is one case-sensitive token with no spaces. It matches whole words only, with or
+without sentence punctuation around them. Compilation refuses two rules for one token, and a
+spoken form that contains a token some rule rewrites: `HTTP` cannot be spoken as `HTTP status`,
+but `H T T P status` is fine. A refusal names the rule by position, counting from `/rules/0`. If a
+block fits the 64 KiB spoken limit as written but not once its tokens are expanded, compilation
+refuses it and gives you both lengths. `docs/architecture/E3-S2-INTERFACE-CHANGE-001.md` records
+the format.
+
+To fix a pronunciation for one document only, write it in the Markdown:
+
+````markdown
+```pronounce
+kubectl = cube control
+```
+````
+
+Put one entry on each line, with a space on both sides of the `=`. The block is never spoken, and
+its entries apply to the whole document wherever it sits. They follow the same rules as a lexicon's,
+and an entry may not repeat a token the lexicon already defines. A malformed entry is refused, and
+the refusal names the block's byte offset and the entry's number.
+
 A table is linearized row-major with each cell named by its column — `Source: charCodeAt(0),
 Context: API memorization, Spoken result: char code at, with index zero.` A cell with no value is
-refused rather than read as a column name followed by silence.
+refused rather than read as a column name followed by silence, and so is a table with a header and
+no rows, whose words would otherwise be lost.
 `docs/architecture/E3-S1-INTERFACE-CHANGE-001.md` records that policy and the directive syntax.
 
 ## 2. Edit
@@ -184,6 +215,6 @@ through `8` by what kind of failure it was, not `1`, and
 `docs/architecture/E2-S5-INTERFACE-CHANGE-001.md` carries the table. Markdown compilation landed
 with E3-S1 and is §1b above.
 
-Still absent: normalization of spoken text, a project lexicon, protected terms, and
+Still absent: speech rules for numbers, acronyms, identifiers, and URLs, protected terms, and
 length-driven segmentation, which are E3-S2 through E3-S4. A compiled lesson is a draft, and the
 reading of it is yours.
